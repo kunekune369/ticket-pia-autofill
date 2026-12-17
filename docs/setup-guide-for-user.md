@@ -34,7 +34,7 @@ Androidの標準Chromeは拡張機能が使えないため、**Firefox（無料�
   1. 下のリンクを **Firefox** で開きます。  
      https://raw.githubusercontent.com/kunekune369/ticket-pia-autofill/main/ticket-pia-autofill.user.js
   2. Tampermonkey の画面が自動で開くので、**「インストール」** をタップすれば完了です！
-- **ファイル（`ticket-pia-autofill.user.js`）をもらった場合**
+- **ファイル（`ticket-pia-autofill.user.js`）を手動で入れる場合**
   1. Firefox のメニュー「⋮」→ **「拡張機能」** → **「Tampermonkey」** → **「ダッシュボード」** を開きます。
   2. 上のタブの **「ユーティリティ」** → **「ファイルからインポート」** でファイルを選び、**「インストール」** をタップします。
 

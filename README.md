@@ -54,7 +54,7 @@ ticket-pia/
 ├── tests/
 │   └── run-tests.mjs             # Node.js自動テスト（外部パッケージ不要）
 ├── docs/
-│   └── setup-guide-for-user.md   # 知人向けのやさしい導入・使い方ガイド
+│   └── setup-guide-for-user.md   # 利用者向けの導入・使い方ガイド
 └── README.md                     # 本ドキュメント（運用・配布・拡張ガイド）
 ```
 
@@ -89,18 +89,18 @@ node tests/run-tests.mjs
 
 ---
 
-## 6. 知人への配布・運用方法（おすすめ手順）
+## 6. 導入・配布・運用方法
 
-本リポジトリは Public 公開されており、`ticket-pia-autofill.user.js` 内に `@updateURL` / `@downloadURL` が設定済みです。
+本リポジトリは公開されており、`ticket-pia-autofill.user.js` 内に `@updateURL` / `@downloadURL` が設定済みです。
 
-- **ワンタップ導入用URL（知人へ送るリンク）**:  
+- **Tampermonkey ワンタップ導入用URL**:  
   https://raw.githubusercontent.com/kunekune369/ticket-pia-autofill/main/ticket-pia-autofill.user.js
-- **知人向けガイド**:  
+- **利用者向け導入・使い方ガイド**:  
   https://github.com/kunekune369/ticket-pia-autofill/blob/main/docs/setup-guide-for-user.md
 
-1. 知人にガイドのURL（または上記ワンタップ導入用URL）をLINE等で共有します。
-2. 知人が Android Firefox（Tampermonkey導入済み）でそのURLを開くと、1タップでインストール画面が開きます。
-3. 今後、別サイト追加やセレクタ修正が必要になった際は、`ticket-pia-autofill.user.js` の `@version` を上げて `main` へプッシュするだけで、知人側の Tampermonkey にも自動更新が届きます。
+1. Tampermonkey を導入済みのブラウザ（Android Firefox / Windows Firefox・Chrome・Edge）で上記ワンタップ導入用URLを開くと、インストール画面が表示されます。
+2. 詳しい初期設定や使い方は、上記の「利用者向け導入・使い方ガイド」を参照してください。
+3. 今後、別サイト追加やセレクタ修正を行った際は、`ticket-pia-autofill.user.js` の `@version` を上げて `main` へプッシュすることで、各端末の Tampermonkey にも自動更新が反映されます。
 
 ---
 

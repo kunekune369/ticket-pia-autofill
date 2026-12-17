@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>チケットぴあ入力補助ツール 動作テスト画面</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px 16px 100px;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .container { max-width: 820px; margin: 0 auto; }
+    .banner {
+      background: #1e3a8a;
+      color: #fff;
+      border-radius: 14px;
+      padding: 16px 20px;
+      margin-bottom: 16px;
+    }
+    .banner h1 { margin: 0 0 6px; font-size: 19px; }
+    .banner p { margin: 0; font-size: 13.5px; opacity: 0.92; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      border: 1.5px solid #cbd5e1;
+      background: #fff;
+      border-radius: 10px;
+      padding: 8px 13px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #2563eb;
+      color: #fff;
+      border-color: #2563eb;
+    }
+    .reset-btn {
+      margin-left: auto;
+      background: #fee2e2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+    .demo-section {
+      display: none;
+      background: #fff;
+      border-radius: 14px;
+      padding: 18px 20px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+    }
+    .demo-section.active { display: block; }
+    .demo-section h2 {
+      margin: 0 0 6px;
+      font-size: 17px;
+      color: #1e40af;
+    }
+    .desc {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: #475569;
+    }
+    table.pia-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    table.pia-table th, table.pia-table td {
+      border: 1px solid #e2e8f0;
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    table.pia-table th {
+      width: 30%;
+      background: #f8fafc;
+      font-size: 13.5px;
+    }
+    input[type="text"], input[type="tel"], input[type="email"], input[type="password"], input[type="search"], input[type="date"], select, textarea {
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 14px;
+      max-width: 100%;
+    }
+    .inline-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .note { font-size: 12px; color: #64748b; margin-top: 4px; }
+    fieldset {
+      border: 1.5px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    legend { font-weight: 700; color: #1e40af; padding: 0 8px; }
+    .form-row { margin-bottom: 12px; }
+    .form-label { font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+    .danger-box {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 14px;
+    }
+    @media (max-width: 600px) {
+      table.pia-table, table.pia-table tbody, table.pia-table tr, table.pia-table th, table.pia-table td {
+        display: block;
+        width: 100%;
+      }
+      table.pia-table th { border-bottom: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="banner">
+      <h1>🎫 チケットぴあ入力補助ツール テストページ</h1>
+      <p>
+        実際のチケットぴあで購入操作をせずに、右下の <strong>「🎫 入力補助」</strong> ボタンから登録・自動入力・個別入力を試せます。<br>
+        （※テスト用の模擬フォームです。入力したデータはブラウザ外へ一切送信されません）
+      </p>
+    </div>
+
+    <div class="toolbar">
+      <button type="button" class="tab-btn active" data-scene="scene1">① 特設受付（都度入力）</button>
+      <button type="button" class="tab-btn" data-scene="scene2">② 同行者情報のみ</button>
+      <button type="button" class="tab-btn" data-scene="scene3">③ 申込者＋同行者</button>
+      <button type="button" class="tab-btn" data-scene="scene4">④ 主催者アンケート</button>
+      <button type="button" class="tab-btn" data-scene="scene5">⑤ 除外・既存値テスト</button>
+      <button type="button" class="tab-btn reset-btn" id="clear-all-btn">入力欄をリセット</button>
+    </div>
+
+    <!-- パターン1: 会員登録不要・特設受付フォーム -->
+    <section id="scene1" class="demo-section active">
+      <h2>① 会員登録不要・特設受付フォーム（テーブル形式）</h2>
+      <p class="desc">w.pia.jp などの特設受付・配送先登録でよくある、姓名分割・全角カナ・電話3分割・郵便番号2分割・全角住所・生年月日セレクトを再現しています。</p>
+      <form onsubmit="return false;">
+        <table class="pia-table">
+          <tr>
+            <th>お名前（漢字）</th>
+            <td>
+              <div class="inline-group">
+                <span>姓</span><input type="text" name="family_name" placeholder="例：山田" style="width:120px;">
+                <span>名</span><input type="text" name="given_name" placeholder="例：花子" style="width:120px;">
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <th>フリガナ（全角カナ）</th>
+            <td>
+              <div class="inline-group">
+                <span>セイ</span><input type="text" name="kana_sei" placeholder="ヤマダ" style="width:120px;">
+                <span>メイ</span><input type="text" name="kana_mei" placeholder="ハナコ" style="width:120px;">
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <th>電話番号</th>
+            <td>
+              <div class="inline-group">
+                <input type="tel" name="tel1" maxlength="4" style="width:72px;"> -
+                <input type="tel" name="tel2" maxlength="4" style="width:80px;"> -
+                <input type="tel" name="tel3" maxlength="4" style="width:80px;">
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <th>メールアドレス</th>
+            <td><input type="email" name="mail_addr" style="width:280px;"></td>
+          </tr>
+          <tr>
+            <th>メールアドレス（確認用）</th>
+            <td><input type="email" name="mail_confirm" style="width:280px;"></td>
+          </tr>
+          <tr>
+            <th>郵便番号</th>
+            <td>
+              <div class="inline-group">
+                〒 <input type="text" name="zip1" maxlength="3" style="width:66px;"> -
+                <input type="text" name="zip2" maxlength="4" style="width:80px;">
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <th>都道府県</th>
+            <td>
+              <select name="pref_cd">
+                <option value="">選択してください</option>
+                <option value="01">北海道</option>
+                <option value="11">埼玉県</option>
+                <option value="12">千葉県</option>
+                <option value="13">東京都</option>
+                <option value="14">神奈川県</option>
+                <option value="23">愛知県</option>
+                <option value="27">大阪府</option>
+                <option value="40">福岡県</option>
+                <option value="47">沖縄県</option>
+              </select>
+            </td>
+          </tr>
+          <tr>
+            <th>市区町村</th>
+            <td><input type="text" name="addr1" style="width:280px;"></td>
+          </tr>
+          <tr>
+            <th>番地</th>
+            <td>
+              <input type="text" name="addr2" style="width:280px;">
+              <div class="note">※半角文字はご利用いただけません（全角で入力してください）</div>
+            </td>
+          </tr>
+          <tr>
+            <th>建物名・部屋番号</th>
+            <td><input type="text" name="addr3" style="width:280px;"></td>
+          </tr>
+          <tr>
+            <th>生年月日</th>
+            <td>
+              <div class="inline-group">
+                <select name="birth_y">
+                  <option value="">年</option>
+                  <option value="1985">1985年</option>
+                  <option value="1990">1990年</option>
+                  <option value="1995">1995年</option>
+                  <option value="2000">2000年</option>
+                  <option value="2005">2005年</option>
+                </select>
+                <select name="birth_m">
+                  <option value="">月</option>
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                  <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+                  <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+                  <option value="10">10</option><option value="11">11</option><option value="12">12</option>
+                </select>
+                <select name="birth_d">
+                  <option value="">日</option>
+                  <option value="1">1</option><option value="10">10</option><option value="15">15</option>
+                  <option value="20">20</option><option value="28">28</option><option value="31">31</option>
+                </select>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <th>性別</th>
+            <td>
+              <label><input type="radio" name="gender" value="1"> 男性</label>
+              <label style="margin-left:12px;"><input type="radio" name="gender" value="2"> 女性</label>
+              <label style="margin-left:12px;"><input type="radio" name="gender" value="3"> その他</label>
+            </td>
+          </tr>
+        </table>
+      </form>
+    </section>
+
+    <!-- パターン2: 同行者情報のみの入力画面 -->
+    <section id="scene2" class="demo-section">
+      <h2>② 同行者情報入力画面（ぴあ会員ログイン済み想定）</h2>
+      <p class="desc">本人分はログイン情報から自動適用され、同行者の氏名・カナ・電話番号だけ入力を求められるパターンです。</p>
+      <form onsubmit="return false;">
+        <fieldset>
+          <legend>同行者1の情報</legend>
+          <div class="form-row">
+            <div class="form-label">同行者氏名（姓・名）</div>
+            <div class="inline-group">
+              <input type="text" name="comp_sei" placeholder="姓">
+              <input type="text" name="comp_mei" placeholder="名">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-label">同行者フリガナ</div>
+            <div class="inline-group">
+              <input type="text" name="comp_kana_sei" placeholder="セイ">
+              <input type="text" name="comp_kana_mei" placeholder="メイ">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-label">同行者 携帯電話番号（ハイフンなし）</div>
+            <input type="tel" name="comp_tel" maxlength="11" style="width:220px;">
+          </div>
+          <div class="form-row">
+            <div class="form-label">同行者 メールアドレス</div>
+            <input type="email" name="comp_mail" style="width:280px;">
+          </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <!-- パターン3: 申込者＋同行者 同時入力 -->
+    <section id="scene3" class="demo-section">
+      <h2>③ 申込者・同行者 同時入力フォーム</h2>
+      <p class="desc">同じ画面に「申込者（1人目）」と「同行者1（2人目）」が並ぶ場合、複数プロフィールをまとめて振り分け入力できます。</p>
+      <form onsubmit="return false;">
+        <fieldset>
+          <legend>申込者（来場者1）</legend>
+          <div class="form-row">
+            <div class="form-label">お名前</div>
+            <div class="inline-group">
+              <input type="text" name="a_sei" placeholder="姓">
+              <input type="text" name="a_mei" placeholder="名">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-label">電話番号（ハイフンなし）</div>
+            <input type="tel" name="a_tel" maxlength="11">
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>同行者1（来場者2）</legend>
+          <div class="form-row">
+            <div class="form-label">お名前</div>
+            <div class="inline-group">
+              <input type="text" name="c1_sei" placeholder="姓">
+              <input type="text" name="c1_mei" placeholder="名">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-label">電話番号（ハイフンなし）</div>
+            <input type="tel" name="c1_tel" maxlength="11">
+          </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <!-- パターン4: 主催者アンケート（name="q1"等の汎用属性） -->
+    <section id="scene4" class="demo-section">
+      <h2>④ 主催者アンケート・追加質問（name属性が汎用的な画面）</h2>
+      <p class="desc">input の name が q1, q2... のような汎用名でも、項目見出しの文字から自動判別します。「推しメンバー名」には誤入力されません。</p>
+      <form onsubmit="return false;">
+        <table class="pia-table">
+          <tr>
+            <th>Q1. 来場者氏名（フルネーム）</th>
+            <td><input type="text" name="q1" style="width:260px;"></td>
+          </tr>
+          <tr>
+            <th>Q2. フリガナ（ひらがな）</th>
+            <td><input type="text" name="q2" placeholder="やまだ たろう" style="width:260px;"></td>
+          </tr>
+          <tr>
+            <th>Q3. 日中連絡が取れる電話番号（ハイフンあり）</th>
+            <td><input type="text" name="q3" placeholder="090-1234-5678" style="width:220px;"></td>
+          </tr>
+          <tr>
+            <th>Q4. 電話番号下4桁（確認用）</th>
+            <td><input type="text" name="q4" maxlength="4" style="width:100px;"></td>
+          </tr>
+          <tr>
+            <th>Q5. ファンクラブ会員番号</th>
+            <td><input type="text" name="q5" style="width:200px;"></td>
+          </tr>
+          <tr>
+            <th>Q6. お目当ての推しメンバー名（自動入力されないこと）</th>
+            <td><input type="text" name="q6" style="width:240px;"></td>
+          </tr>
+        </table>
+      </form>
+    </section>
+
+    <!-- パターン5: 除外・既存値テスト -->
+    <section id="scene5" class="demo-section">
+      <h2>⑤ セキュリティ除外・既存入力保護テスト</h2>
+      <p class="desc">検索欄・カード番号・セキュリティコード・パスワード・既に入力済みの項目には誤って上書きされないことを確認します。</p>
+      <form onsubmit="return false;">
+        <div class="form-row">
+          <div class="form-label">公演検索（除外されること）</div>
+          <input type="search" name="keyword" placeholder="アーティスト名・公演名で検索" style="width:260px;">
+        </div>
+        <div class="form-row">
+          <div class="form-label">氏名（すでに入力済み：デフォルトでは上書きされないこと）</div>
+          <input type="text" name="prefilled_name" value="既に入力済みの名前" style="width:260px;">
+        </div>
+        <div class="form-row">
+          <div class="form-label">メールアドレス（空欄なのでここだけ入力されること）</div>
+          <input type="email" name="empty_mail" style="width:260px;">
+        </div>
+        <div class="danger-box">
+          <div class="form-row">
+            <div class="form-label">クレジットカード番号（安全のため絶対に入力されないこと）</div>
+            <input type="text" name="credit_card_no" style="width:240px;">
+          </div>
+          <div class="form-row">
+            <div class="form-label">カード名義人（安全のため除外されること）</div>
+            <input type="text" name="card_holder_name" style="width:240px;">
+          </div>
+          <div class="form-row">
+            <div class="form-label">セキュリティコード（安全のため除外されること）</div>
+            <input type="text" name="security_code" maxlength="4" style="width:100px;">
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <div class="form-label">パスワード（安全のため除外されること）</div>
+            <input type="password" name="login_password" style="width:200px;">
+          </div>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <!-- Tampermonkeyが無いローカル環境でもそのまま試せるGM_*互換シム -->
+  <script>
+    if (typeof window.GM_getValue !== 'function') {
+      window.GM_getValue = function (k, def) {
+        try {
+          var v = localStorage.getItem('demo_gm_' + k);
+          return v !== null ? JSON.parse(v) : def;
+        } catch (e) { return def; }
+      };
+      window.GM_setValue = function (k, v) {
+        try { localStorage.setItem('demo_gm_' + k, JSON.stringify(v)); } catch (e) {}
+      };
+      window.GM_registerMenuCommand = function () {};
+    }
+
+    // シーン切替（表示中セクションだけDOM可視になるためリアルなページ遷移と同じ挙動）
+    document.querySelectorAll('.tab-btn[data-scene]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('.tab-btn[data-scene]').forEach(function (b) { b.classList.remove('active'); });
+        document.querySelectorAll('.demo-section').forEach(function (s) { s.classList.remove('active'); });
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.scene).classList.add('active');
+      });
+    });
+
+    document.getElementById('clear-all-btn').addEventListener('click', function () {
+      document.querySelectorAll('.demo-section.active input, .demo-section.active select, .demo-section.active textarea').forEach(function (el) {
+        if (el.name === 'prefilled_name') {
+          el.value = '既に入力済みの名前';
+        } else if (el.type === 'radio' || el.type === 'checkbox') {
+          el.checked = false;
+        } else if (el.tagName === 'SELECT') {
+          el.selectedIndex = 0;
+        } else {
+          el.value = '';
+        }
+      });
+    });
+  </script>
+  <script src="../ticket-pia-autofill.user.js"></script>
+</body>
+</html>

@@ -1,0 +1,702 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = path.resolve(__dirname, '..', 'ticket-pia-autofill.user.js');
+
+// =========================================================================
+// 軽量DOMハーネス（外部パッケージ不要で実スクリプトをそのまま検証）
+// =========================================================================
+class FakeEvent {
+  constructor(type, opts = {}) {
+    this.type = type;
+    this.bubbles = Boolean(opts.bubbles);
+  }
+}
+
+class FakeNode {
+  constructor(nodeType) {
+    this.nodeType = nodeType;
+    this.parentNode = null;
+    this.childNodes = [];
+  }
+  get parentElement() {
+    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+  }
+  get previousSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 && idx < this.parentNode.childNodes.length - 1 ? this.parentNode.childNodes[idx + 1] : null;
+  }
+  get previousElementSibling() {
+    let cur = this.previousSibling;
+    while (cur) {
+      if (cur.nodeType === 1) return cur;
+      cur = cur.previousSibling;
+    }
+    return null;
+  }
+  get nextElementSibling() {
+    let cur = this.nextSibling;
+    while (cur) {
+      if (cur.nodeType === 1) return cur;
+      cur = cur.nextSibling;
+    }
+    return null;
+  }
+  appendChild(child) {
+    if (child.parentNode) child.remove();
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+}
+
+class FakeText extends FakeNode {
+  constructor(text) {
+    super(3);
+    this.textContent = String(text);
+  }
+  cloneNode() {
+    return new FakeText(this.textContent);
+  }
+}
+
+class FakeElement extends FakeNode {
+  constructor(tagName, attrs = {}) {
+    super(1);
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    this.style = {};
+    this.dataset = {};
+    this.disabled = false;
+    this.readOnly = false;
+    this.hidden = false;
+    this.checked = false;
+    this._value = '';
+    this.maxLength = -1;
+    this.eventsFired = [];
+    this.classList = {
+      _set: new Set(),
+      add: (...c) => c.forEach(x => this.classList._set.add(x)),
+      remove: (...c) => c.forEach(x => this.classList._set.delete(x)),
+      toggle: (c, force) => {
+        const has = this.classList._set.has(c);
+        const next = force === undefined ? !has : Boolean(force);
+        if (next) this.classList._set.add(c);
+        else this.classList._set.delete(c);
+      },
+      contains: c => this.classList._set.has(c),
+    };
+
+    for (const [k, v] of Object.entries(attrs)) {
+      this.setAttribute(k, v);
+    }
+  }
+
+  get id() { return this.attrs.id || ''; }
+  set id(v) { this.attrs.id = String(v); }
+  get name() { return this.attrs.name || ''; }
+  set name(v) { this.attrs.name = String(v); }
+  get type() { return this.attrs.type || (this.tagName === 'INPUT' ? 'text' : ''); }
+  set type(v) { this.attrs.type = String(v); }
+  get placeholder() { return this.attrs.placeholder || ''; }
+  get className() { return Array.from(this.classList._set).join(' '); }
+  set className(v) {
+    this.classList._set = new Set(String(v || '').split(/\s+/).filter(Boolean));
+  }
+  get value() {
+    if (this.tagName === 'SELECT') {
+      const opt = this.options[this.selectedIndex];
+      return opt ? opt.value : '';
+    }
+    return this._value;
+  }
+  set value(v) {
+    const s = String(v ?? '');
+    if (this.tagName === 'SELECT') {
+      const idx = this.options.findIndex(o => o.value === s);
+      if (idx >= 0) this.selectedIndex = idx;
+      this._value = s;
+    } else {
+      this._value = s;
+    }
+  }
+  get options() {
+    return this.children.filter(c => c.tagName === 'OPTION');
+  }
+  get selectedIndex() {
+    if (this._selectedIndex === undefined) return this.options.length > 0 ? 0 : -1;
+    return this._selectedIndex;
+  }
+  set selectedIndex(i) { this._selectedIndex = i; }
+  get children() {
+    return this.childNodes.filter(n => n.nodeType === 1);
+  }
+  get form() {
+    return this.closest('form');
+  }
+  get textContent() {
+    return this.childNodes.map(n => n.textContent).join('');
+  }
+  set textContent(v) {
+    this.childNodes = [new FakeText(String(v))];
+    this.childNodes[0].parentNode = this;
+  }
+
+  setAttribute(k, v) {
+    const key = k.toLowerCase();
+    this.attrs[key] = String(v);
+    if (key === 'class') this.className = v;
+    if (key === 'value') this._value = String(v);
+    if (key === 'maxlength') this.maxLength = parseInt(v, 10);
+    if (key === 'disabled') this.disabled = true;
+    if (key === 'readonly') this.readOnly = true;
+    if (key === 'hidden') this.hidden = true;
+    if (key === 'checked') this.checked = true;
+  }
+  getAttribute(k) {
+    const key = k.toLowerCase();
+    if (key === 'class') return this.className || null;
+    return key in this.attrs ? this.attrs[key] : null;
+  }
+  addEventListener() {}
+  dispatchEvent(ev) {
+    this.eventsFired.push(ev.type);
+    return true;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  getBoundingClientRect() {
+    return { width: 100, height: 30 };
+  }
+  attachShadow() {
+    const sr = new FakeElement('shadow-root');
+    const stubIds = [
+      'tpa-launcher', 'tpa-launcher-label', 'tpa-badge',
+      'tpa-backdrop', 'tpa-panel', 'tpa-min-btn', 'tpa-close-btn',
+      'tpa-body', 'tpa-toast',
+    ];
+    stubIds.forEach(id => sr.appendChild(new FakeElement('div', { id })));
+    sr.getElementById = id => sr.querySelector(`#${id}`);
+    return sr;
+  }
+  cloneNode(deep) {
+    const clone = new FakeElement(this.tagName, { ...this.attrs });
+    clone._value = this._value;
+    clone.className = this.className;
+    if (deep) {
+      for (const ch of this.childNodes) {
+        clone.appendChild(ch.cloneNode(true));
+      }
+    }
+    return clone;
+  }
+  matches(selector) {
+    return selector.split(',').some(part => matchSimpleSelector(this, part.trim()));
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+
+    const walk = (node, directOnly, subSel) => {
+      for (const ch of node.children) {
+        if (matchSimpleSelector(ch, subSel) && !seen.has(ch)) {
+          seen.add(ch);
+          out.push(ch);
+        }
+        if (!directOnly) walk(ch, false, subSel);
+      }
+    };
+
+    for (const part of parts) {
+      if (part.startsWith(':scope >')) {
+        const sub = part.replace(/^:scope\s*>\s*/, '');
+        walk(this, true, sub);
+      } else {
+        walk(this, false, part);
+      }
+    }
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+function matchSimpleSelector(el, sel) {
+  if (!sel || el.nodeType !== 1) return false;
+  // :not(...) 展開
+  const notMatches = [];
+  let core = sel.replace(/:not\(([^)]+)\)/g, (_, inner) => {
+    notMatches.push(inner.trim());
+    return '';
+  });
+
+  // 属性セレクタ抽出
+  const attrChecks = [];
+  core = core.replace(/\[([^\]=*"']+)(?:([*]?)=["']?([^\]"']*)["']?)?\]/g, (_, name, op, val) => {
+    attrChecks.push({ name: name.trim(), op, val });
+    return '';
+  });
+
+  // ID・クラス・タグ
+  let remaining = core;
+  const idMatch = remaining.match(/#([a-zA-Z0-9_-]+)/);
+  if (idMatch) {
+    if (el.id !== idMatch[1]) return false;
+    remaining = remaining.replace(idMatch[0], '');
+  }
+  const classes = [];
+  remaining = remaining.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls) => {
+    classes.push(cls);
+    return '';
+  });
+  for (const cls of classes) {
+    if (!el.classList.contains(cls)) return false;
+  }
+  const tag = remaining.trim();
+  if (tag && tag !== '*' && el.tagName !== tag.toUpperCase()) return false;
+
+  for (const a of attrChecks) {
+    const actual = el.getAttribute(a.name);
+    if (a.op === undefined) {
+      if (actual === null) return false;
+    } else if (a.op === '*') {
+      if (actual === null || !actual.includes(a.val)) return false;
+    } else {
+      if (actual !== a.val) return false;
+    }
+  }
+  for (const notSel of notMatches) {
+    if (matchSimpleSelector(el, notSel)) return false;
+  }
+  return true;
+}
+
+function h(tag, attrs = {}, children = []) {
+  const el = new FakeElement(tag, attrs);
+  for (const ch of Array.isArray(children) ? children : [children]) {
+    if (ch === null || ch === undefined) continue;
+    if (typeof ch === 'string') el.appendChild(new FakeText(ch));
+    else el.appendChild(ch);
+  }
+  return el;
+}
+
+function createTestEnvironment(hostname = 'ticket.pia.jp') {
+  const docEl = h('html', {}, [h('body')]);
+  const body = docEl.children[0];
+  const gmStore = {};
+
+  const doc = {
+    readyState: 'complete',
+    documentElement: Object.assign(docEl, { clientWidth: 0 }),
+    body,
+    createElement: tag => new FakeElement(tag),
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    querySelector: sel => body.querySelector(sel),
+    getElementById: id => body.querySelector(`#${id}`),
+    addEventListener: () => {},
+    contains: node => body.contains(node),
+  };
+
+  const sandbox = {
+    console,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    Event: FakeEvent,
+    CSS: { escape: s => s.replace(/(["\\])/g, '\\$1') },
+    document: doc,
+    location: { hostname, href: `https://${hostname}/pia/apply` },
+    innerHeight: 800,
+    HTMLInputElement: { prototype: FakeElement.prototype },
+    HTMLTextAreaElement: { prototype: FakeElement.prototype },
+    HTMLSelectElement: { prototype: FakeElement.prototype },
+    getComputedStyle: el => el.style || {},
+    localStorage: {
+      _d: {},
+      getItem(k) { return k in this._d ? this._d[k] : null; },
+      setItem(k, v) { this._d[k] = String(v); },
+    },
+    GM_getValue: (k, def) => (k in gmStore ? gmStore[k] : def),
+    GM_setValue: (k, v) => { gmStore[k] = v; },
+    GM_registerMenuCommand: () => {},
+    __TICKET_AUTOFILL_EXPOSE_TEST_API__: true,
+  };
+  sandbox.window = sandbox;
+
+  const code = fs.readFileSync(SCRIPT_PATH, 'utf8');
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: 'ticket-pia-autofill.user.js' });
+
+  return {
+    api: sandbox.__TICKET_AUTOFILL_API__,
+    body,
+    doc,
+  };
+}
+
+// =========================================================================
+// テスト実行
+// =========================================================================
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed++;
+  console.log(`✅ PASS: ${name}`);
+}
+
+const mainProfile = {
+  id: 'main',
+  label: '本人',
+  lastName: '山田',
+  firstName: '花子',
+  lastNameKana: 'ヤマダ',
+  firstNameKana: 'ハナコ',
+  lastNameRomaji: 'Yamada',
+  firstNameRomaji: 'Hanako',
+  tel: '090-1234-5678',
+  email: 'hanako@example.com',
+  postalCode: '150-0001',
+  prefecture: '東京都',
+  city: '渋谷区神宮前',
+  address1: '1-2-3',
+  building: 'テストマンション101',
+  birthYear: '1995',
+  birthMonth: '4',
+  birthDay: '15',
+  gender: 'female',
+  memberId: 'FC-998877',
+  customFields: [{ key: '緊急連絡先', value: '08099998888' }],
+};
+
+const compProfile = {
+  id: 'comp1',
+  label: '同行者1',
+  lastName: '佐藤',
+  firstName: '健太',
+  lastNameKana: 'サトウ',
+  firstNameKana: 'ケンタ',
+  lastNameRomaji: 'Sato',
+  firstNameRomaji: 'Kenta',
+  tel: '08055556666',
+  email: 'kenta@example.com',
+  postalCode: '5300001',
+  prefecture: '大阪府',
+  city: '大阪市北区梅田',
+  address1: '2-4-9',
+  building: '',
+  birthYear: '1993',
+  birthMonth: '11',
+  birthDay: '8',
+  gender: 'male',
+  memberId: '',
+  customFields: [],
+};
+
+// --- Unit tests for formatters ---
+await test('日本語カナ・全角・半角変換ユーティリティ', () => {
+  const { api } = createTestEnvironment();
+  assert.equal(api.toFullWidthKatakana('やまだ'), 'ヤマダ');
+  assert.equal(api.toFullWidthKatakana('ﾔﾏﾀﾞ ﾊﾟﾝﾀﾞ'), 'ヤマダ パンダ');
+  assert.equal(api.toHiragana('ヤマダ'), 'やまだ');
+  assert.equal(api.toHalfWidthKatakana('ガギグパピ'), 'ｶﾞｷﾞｸﾞﾊﾟﾋﾟ');
+  assert.equal(api.toFullWidthAscii('1-2-3 A'), '１－２－３　Ａ');
+});
+
+await test('電話番号・郵便番号の分割とフォーマット', () => {
+  const { api } = createTestEnvironment();
+  assert.deepEqual(Array.from(api.splitPhone('09012345678')), ['090', '1234', '5678']);
+  assert.deepEqual(Array.from(api.splitPhone('0312345678')), ['03', '1234', '5678']);
+  assert.deepEqual(Array.from(api.splitPhone('0422-12-3456')), ['0422', '12', '3456']);
+  assert.equal(api.formatPhoneSingle('090-1234-5678', 'ハイフンなし', 11, { preferNoHyphenTel: true }), '09012345678');
+  assert.equal(api.formatPhoneSingle('09012345678', '例：090-0000-0000', 13, { preferNoHyphenTel: true }), '090-1234-5678');
+  assert.deepEqual(Array.from(api.splitPostal('150-0001')), ['150', '0001']);
+  assert.equal(api.formatPostalSingle('150-0001', 'ハイフンなし', 7, { preferNoHyphenPostal: true }), '1500001');
+  assert.equal(api.formatPostalSingle('1500001', '例：123-4567', 8, { preferNoHyphenPostal: true }), '150-0001');
+});
+
+// --- Scenario 1: 特設受付テーブルフォーム ---
+await test('シナリオ1: 特設受付フォーム（分割項目・全角住所・セレクト・ラジオ）', async () => {
+  const { api, body, doc } = createTestEnvironment('w.pia.jp');
+  const sei = h('input', { type: 'text', name: 'family_name', placeholder: '例：山田' });
+  const mei = h('input', { type: 'text', name: 'given_name', placeholder: '例：花子' });
+  const kSei = h('input', { type: 'text', name: 'kana_sei' });
+  const kMei = h('input', { type: 'text', name: 'kana_mei' });
+  const t1 = h('input', { type: 'tel', name: 'tel1', maxlength: '4' });
+  const t2 = h('input', { type: 'tel', name: 'tel2', maxlength: '4' });
+  const t3 = h('input', { type: 'tel', name: 'tel3', maxlength: '4' });
+  const mail1 = h('input', { type: 'email', name: 'mail_addr' });
+  const mail2 = h('input', { type: 'email', name: 'mail_confirm' });
+  const z1 = h('input', { type: 'text', name: 'zip1', maxlength: '3' });
+  const z2 = h('input', { type: 'text', name: 'zip2', maxlength: '4' });
+  const pref = h('select', { name: 'pref_cd' }, [
+    h('option', { value: '' }, '選択してください'),
+    h('option', { value: '01' }, '北海道'),
+    h('option', { value: '13' }, '東京都'),
+    h('option', { value: '27' }, '大阪府'),
+    h('option', { value: '40' }, '福岡県'),
+    h('option', { value: '47' }, '沖縄県'),
+  ]);
+  const city = h('input', { type: 'text', name: 'addr1' });
+  const banchi = h('input', { type: 'text', name: 'addr2' });
+  const bldg = h('input', { type: 'text', name: 'addr3' });
+  const by = h('select', { name: 'birth_y' }, [
+    h('option', { value: '' }, '年'),
+    h('option', { value: '1990' }, '1990年'),
+    h('option', { value: '1995' }, '1995年'),
+    h('option', { value: '2000' }, '2000年'),
+  ]);
+  const bm = h('select', { name: 'birth_m' }, [
+    h('option', { value: '' }, '月'),
+    ...Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1) }, `${i + 1}`)),
+  ]);
+  const bd = h('select', { name: 'birth_d' }, [
+    h('option', { value: '' }, '日'),
+    ...Array.from({ length: 31 }, (_, i) => h('option', { value: String(i + 1) }, `${i + 1}`)),
+  ]);
+  const gMale = h('input', { type: 'radio', name: 'gender', value: '1' });
+  const gFemale = h('input', { type: 'radio', name: 'gender', value: '2' });
+
+  const form = h('form', {}, [
+    h('table', {}, [
+      h('tr', {}, [h('th', {}, 'お名前（漢字）'), h('td', {}, [sei, mei])]),
+      h('tr', {}, [h('th', {}, 'フリガナ（全角カナ）'), h('td', {}, [kSei, kMei])]),
+      h('tr', {}, [h('th', {}, '電話番号'), h('td', {}, [t1, '-', t2, '-', t3])]),
+      h('tr', {}, [h('th', {}, 'メールアドレス'), h('td', {}, [mail1])]),
+      h('tr', {}, [h('th', {}, 'メールアドレス（確認用）'), h('td', {}, [mail2])]),
+      h('tr', {}, [h('th', {}, '郵便番号'), h('td', {}, [z1, '-', z2])]),
+      h('tr', {}, [h('th', {}, '都道府県'), h('td', {}, [pref])]),
+      h('tr', {}, [h('th', {}, '市区町村'), h('td', {}, [city])]),
+      h('tr', {}, [h('th', {}, '番地'), h('td', {}, [banchi, h('div', {}, '※半角文字はご利用いただけません（全角で入力）')])]),
+      h('tr', {}, [h('th', {}, '建物名・部屋番号'), h('td', {}, [bldg])]),
+      h('tr', {}, [h('th', {}, '生年月日'), h('td', {}, [by, bm, bd])]),
+      h('tr', {}, [h('th', {}, '性別'), h('td', {}, [h('label', {}, [gMale, ' 男性']), h('label', {}, [gFemale, ' 女性'])])]),
+    ]),
+  ]);
+  body.appendChild(form);
+
+  const res = await api.executeFill({ fallbackProfile: mainProfile, rootDoc: doc });
+  assert.equal(res.filledCount, 19);
+  assert.equal(sei.value, '山田');
+  assert.equal(mei.value, '花子');
+  assert.equal(kSei.value, 'ヤマダ');
+  assert.equal(kMei.value, 'ハナコ');
+  assert.equal(t1.value, '090');
+  assert.equal(t2.value, '1234');
+  assert.equal(t3.value, '5678');
+  assert.equal(mail1.value, 'hanako@example.com');
+  assert.equal(mail2.value, 'hanako@example.com');
+  assert.equal(z1.value, '150');
+  assert.equal(z2.value, '0001');
+  assert.equal(pref.value, '13');
+  assert.equal(city.value, '渋谷区神宮前');
+  assert.equal(banchi.value, '１－２－３');
+  assert.equal(bldg.value, 'テストマンション101');
+  assert.equal(by.value, '1995');
+  assert.equal(bm.value, '4');
+  assert.equal(bd.value, '15');
+  assert.equal(gFemale.checked, true);
+  assert.equal(gMale.checked, false);
+  assert.ok(sei.eventsFired.includes('input') && sei.eventsFired.includes('change'));
+});
+
+// --- Scenario 2 & 3: 申込者＋同行者の同時入力と親見出し干渉防止 ---
+await test('シナリオ2・3: 申込者＋同行者の複数セクション自動振り分け', async () => {
+  const { api, body, doc } = createTestEnvironment('ticket.pia.jp');
+  const aSei = h('input', { type: 'text', name: 'a_sei', placeholder: '姓' });
+  const aMei = h('input', { type: 'text', name: 'a_mei', placeholder: '名' });
+  const aTel = h('input', { type: 'tel', name: 'a_tel', maxlength: '11' });
+
+  const cSei = h('input', { type: 'text', name: 'c1_sei', placeholder: '姓' });
+  const cMei = h('input', { type: 'text', name: 'c1_mei', placeholder: '名' });
+  const cTel = h('input', { type: 'tel', name: 'c1_tel', maxlength: '11' });
+
+  const page = h('div', {}, [
+    // ページタイトルに両方含まれていても内側legendで正しく振り分けられること！
+    h('h1', {}, '申込者・同行者情報入力'),
+    h('form', {}, [
+      h('fieldset', {}, [
+        h('legend', {}, '申込者（来場者1）'),
+        h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'お名前'), aSei, aMei]),
+        h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, '電話番号（ハイフンなし）'), aTel]),
+      ]),
+      h('fieldset', {}, [
+        h('legend', {}, '同行者1（来場者2）'),
+        h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'お名前'), cSei, cMei]),
+        h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, '電話番号（ハイフンなし）'), cTel]),
+      ]),
+    ]),
+  ]);
+  body.appendChild(page);
+
+  const detected = api.scanPageFields(doc);
+  assert.equal(detected.filter(d => d.roleKey === 'applicant').length, 3);
+  assert.equal(detected.filter(d => d.roleKey === 'companion_1').length, 3);
+
+  await api.executeFill({
+    roleProfileMap: { applicant: mainProfile, companion_1: compProfile },
+    rootDoc: doc,
+  });
+
+  assert.equal(aSei.value, '山田');
+  assert.equal(aMei.value, '花子');
+  assert.equal(aTel.value, '09012345678');
+  assert.equal(cSei.value, '佐藤');
+  assert.equal(cMei.value, '健太');
+  assert.equal(cTel.value, '08055556666');
+});
+
+// --- Scenario 4: 主催者アンケート（汎用name="q1" + 推し名除外 + カスタム項目） ---
+await test('シナリオ4: 主催者アンケート（ラベルのみ判定・下4桁・ひらがな・推し名除外・カスタム項目）', async () => {
+  const { api, body, doc } = createTestEnvironment('t.pia.jp');
+  api.setStore({ activeProfileId: 'main', profiles: [mainProfile] });
+
+  const q1 = h('input', { type: 'text', name: 'q1', placeholder: '例：山田 太郎' });
+  const q2 = h('input', { type: 'text', name: 'q2', placeholder: 'やまだ たろう' });
+  const q3 = h('input', { type: 'text', name: 'q3', placeholder: '090-0000-0000' });
+  const q4 = h('input', { type: 'text', name: 'q4', maxlength: '4' });
+  const q5 = h('input', { type: 'text', name: 'q5' });
+  const q6 = h('input', { type: 'text', name: 'q6' });
+  const q7 = h('input', { type: 'text', name: 'q7' });
+
+  body.appendChild(h('form', {}, [
+    h('table', {}, [
+      h('tr', {}, [h('th', {}, 'Q1. 来場者氏名'), h('td', {}, [q1])]),
+      h('tr', {}, [h('th', {}, 'Q2. フリガナ（ひらがな）'), h('td', {}, [q2])]),
+      h('tr', {}, [h('th', {}, 'Q3. 電話番号（ハイフンあり）'), h('td', {}, [q3])]),
+      h('tr', {}, [h('th', {}, 'Q4. 電話番号下4桁'), h('td', {}, [q4])]),
+      h('tr', {}, [h('th', {}, 'Q5. ファンクラブ会員番号'), h('td', {}, [q5])]),
+      h('tr', {}, [h('th', {}, 'Q6. お目当ての推しメンバー名'), h('td', {}, [q6])]),
+      h('tr', {}, [h('th', {}, 'Q7. 緊急連絡先'), h('td', {}, [q7])]),
+    ]),
+  ]));
+
+  await api.executeFill({ fallbackProfile: mainProfile, rootDoc: doc });
+  assert.equal(q1.value, '山田　花子');
+  assert.equal(q2.value, 'やまだ　はなこ');
+  assert.equal(q3.value, '090-1234-5678');
+  assert.equal(q4.value, '5678');
+  assert.equal(q5.value, 'FC-998877');
+  assert.equal(q6.value, ''); // 推しメンバー名には絶対入れない！
+  assert.equal(q7.value, '08099998888');
+});
+
+// --- Scenario 5: セキュリティ除外・既存値保護・ログイン画面保護 ---
+await test('シナリオ5: カード番号・CVV・パスワード・検索・既存値・ログイン画面を安全に除外', async () => {
+  const { api, body, doc } = createTestEnvironment('ticket.pia.jp');
+
+  const search = h('input', { type: 'search', name: 'keyword', placeholder: '公演名で検索' });
+  const prefilled = h('input', { type: 'text', name: 'full_name', value: '登録済み太郎' });
+  const emptyMail = h('input', { type: 'email', name: 'mail' });
+  const card = h('input', { type: 'text', name: 'credit_card_no' });
+  const holder = h('input', { type: 'text', name: 'card_holder_name' });
+  const cvv = h('input', { type: 'text', name: 'security_code' });
+  const pwd = h('input', { type: 'password', name: 'password' });
+
+  const mainForm = h('form', {}, [
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, '検索'), search]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, '氏名'), prefilled]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'メールアドレス'), emptyMail]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'クレジットカード番号'), card]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'カード名義人'), holder]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'セキュリティコード'), cvv]),
+  ]);
+
+  // 別途ログインフォーム
+  const loginMail = h('input', { type: 'email', name: 'login_id' });
+  const loginForm = h('form', {}, [
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'メールアドレス'), loginMail]),
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'パスワード'), pwd]),
+  ]);
+
+  body.appendChild(mainForm);
+  body.appendChild(loginForm);
+
+  const res = await api.executeFill({ fallbackProfile: mainProfile, overwrite: false, skipLoginForm: true, rootDoc: doc });
+  assert.equal(res.filledCount, 1);
+  assert.equal(emptyMail.value, 'hanako@example.com');
+  assert.equal(prefilled.value, '登録済み太郎');
+  assert.equal(search.value, '');
+  assert.equal(card.value, '');
+  assert.equal(holder.value, '');
+  assert.equal(cvv.value, '');
+  assert.equal(pwd.value, '');
+  assert.equal(loginMail.value, '');
+});
+
+// --- Scenario 6: 1行1項目（姓・名が別行）＆ 非表示セクション除外 & 住所都道府県重複回避 ---
+await test('シナリオ6: 1行1項目の姓名・非表示タブ除外・都道府県重複回避', async () => {
+  const { api, body, doc } = createTestEnvironment('ticket.pia.jp');
+
+  const rowSei = h('input', { type: 'text', name: 'f1' });
+  const rowMei = h('input', { type: 'text', name: 'f2' });
+  const rowKanaSei = h('input', { type: 'text', name: 'f3' });
+  const rowKanaMei = h('input', { type: 'text', name: 'f4' });
+  const pref = h('select', { name: 'pref' }, [
+    h('option', { value: '' }, '選択'),
+    h('option', { value: '北海道' }, '北海道'),
+    h('option', { value: '東京都' }, '東京都'),
+    h('option', { value: '大阪府' }, '大阪府'),
+    h('option', { value: '福岡県' }, '福岡県'),
+    h('option', { value: '沖縄県' }, '沖縄県'),
+  ]);
+  const restAddr = h('input', { type: 'text', name: 'address' });
+  const hiddenInput = h('input', { type: 'text', name: 'hidden_name' });
+  const hiddenSection = h('section', {}, [h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, '氏名'), hiddenInput])]);
+  hiddenSection.style.display = 'none';
+
+  body.appendChild(h('form', {}, [
+    h('table', {}, [
+      h('tr', {}, [h('th', {}, '氏名（姓）'), h('td', {}, [rowSei])]),
+      h('tr', {}, [h('th', {}, '氏名（名）'), h('td', {}, [rowMei])]),
+      h('tr', {}, [h('th', {}, 'フリガナ（セイ）'), h('td', {}, [rowKanaSei])]),
+      h('tr', {}, [h('th', {}, 'フリガナ（メイ）'), h('td', {}, [rowKanaMei])]),
+      h('tr', {}, [h('th', {}, '都道府県'), h('td', {}, [pref])]),
+      h('tr', {}, [h('th', {}, '住所'), h('td', {}, [restAddr])]),
+    ]),
+  ]));
+  body.appendChild(hiddenSection);
+
+  await api.executeFill({ fallbackProfile: mainProfile, rootDoc: doc });
+  assert.equal(rowSei.value, '山田');
+  assert.equal(rowMei.value, '花子');
+  assert.equal(rowKanaSei.value, 'ヤマダ');
+  assert.equal(rowKanaMei.value, 'ハナコ');
+  assert.equal(pref.value, '東京都');
+  // 都道府県セレクトが同画面にあるので、住所欄には「東京都」を重複させず市区町村以降が入る！
+  assert.equal(restAddr.value, '渋谷区神宮前1-2-3テストマンション101');
+  assert.equal(hiddenInput.value, '');
+});
+
+console.log(`\n🎉 全 ${passed} 件のテストに合格しました！`);

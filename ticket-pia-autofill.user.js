@@ -2,7 +2,7 @@
 // @name         チケットぴあ 入力補助ツール（汎用プロフィール入力）
 // @namespace    https://github.com/kunekune369/ticket-pia-autofill
 // @homepageURL  https://github.com/kunekune369/ticket-pia-autofill
-// @version      1.0.1
+// @version      1.0.2
 // @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。Android Firefox / Windows対応。
 // @author       kunekune369
 // @match        https://*.pia.jp/*
@@ -1405,12 +1405,22 @@
       #tpa-root *, #tpa-root *::before, #tpa-root *::after {
         box-sizing: border-box;
       }
+      #tpa-root div, #tpa-root span, #tpa-root p {
+        float: none;
+        position: static;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        max-width: 100%;
+      }
       #tpa-root button {
         font-family: inherit;
         line-height: 1.3;
         margin: 0;
         text-transform: none;
         background-image: none;
+        float: none;
+        position: static;
       }
 
       #tpa-root .tpa-launcher {
@@ -1469,7 +1479,9 @@
         right: 14px;
         bottom: 14px;
         width: min(420px, calc(100vw - 20px));
+        max-width: calc(100vw - 20px);
         max-height: 85vh;
+        max-height: 85dvh;
         background: #ffffff;
         color: #1f2937;
         border-radius: 18px;
@@ -1486,9 +1498,10 @@
           left: 0;
           right: 0;
           bottom: 0;
-          width: 100vw;
-          max-height: 88vh;
-          max-height: 88dvh;
+          width: 100%;
+          max-width: 100vw;
+          max-height: 86vh;
+          max-height: 86dvh;
           border-radius: 18px 18px 0 0;
         }
       }
@@ -1555,10 +1568,16 @@
       }
 
       #tpa-root .tpa-body {
-        padding: 14px 16px 18px;
+        padding: 14px 16px calc(48px + env(safe-area-inset-bottom, 0px));
         overflow-y: auto;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+        touch-action: pan-y;
         -webkit-overflow-scrolling: touch;
-        flex: 1;
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: calc(85vh - 104px);
+        max-height: calc(85dvh - 104px);
         background: #fff;
         color: #1f2937;
       }
@@ -1592,11 +1611,15 @@
       }
 
       #tpa-root .tpa-card {
+        display: block;
+        width: 100%;
+        height: auto;
         background: #f8fafc;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 12px;
         margin-bottom: 12px;
+        overflow: visible;
       }
       #tpa-root .tpa-card-title {
         font-size: 13px;
@@ -1661,8 +1684,10 @@
         display: flex;
         gap: 8px;
         margin-bottom: 10px;
+        width: 100%;
       }
-      #tpa-root .tpa-col { flex: 1; min-width: 0; }
+      #tpa-root .tpa-row > .tpa-btn { flex: 1 1 0%; min-width: 0; }
+      #tpa-root .tpa-col { flex: 1 1 0%; min-width: 0; }
 
       #tpa-root .tpa-field { margin-bottom: 10px; }
       #tpa-root label.tpa-label {
@@ -1751,14 +1776,57 @@
 
       #tpa-root .tpa-toggle-row {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         justify-content: space-between;
-        gap: 10px;
-        padding: 9px 0;
+        gap: 12px;
+        width: 100%;
+        height: auto;
+        padding: 10px 0;
         border-bottom: 1px solid #e2e8f0;
       }
-      #tpa-root .tpa-toggle-row:last-child { border-bottom: none; }
-      #tpa-root .tpa-toggle-desc { font-size: 11.5px; color: #64748b; margin-top: 2px; }
+      #tpa-root .tpa-toggle-row:last-child { border-bottom: none; padding-bottom: 2px; }
+      #tpa-root .tpa-toggle-text {
+        flex: 1 1 0%;
+        min-width: 0;
+        max-width: 100%;
+      }
+      #tpa-root .tpa-toggle-title {
+        font-size: 13.5px;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.4;
+      }
+      #tpa-root .tpa-toggle-desc {
+        font-size: 12px;
+        color: #64748b;
+        line-height: 1.45;
+        margin-top: 3px;
+      }
+      #tpa-root .tpa-switch {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 60px !important;
+        width: auto !important;
+        height: 34px !important;
+        padding: 0 12px !important;
+        border-radius: 999px;
+        border: 1.5px solid #cbd5e1;
+        background: #e2e8f0;
+        color: #475569;
+        font-size: 12.5px;
+        font-weight: 800;
+        white-space: nowrap;
+        cursor: pointer;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #tpa-root .tpa-switch.on {
+        border-color: #2563eb;
+        background: #2563eb;
+        color: #ffffff;
+      }
 
       #tpa-root .tpa-role-row {
         display: flex;
@@ -2227,25 +2295,25 @@
       <div class="tpa-card">
         <div class="tpa-card-title">⚙ 動作設定</div>
         <div class="tpa-toggle-row">
-          <div>
-            <div style="font-weight:700;">ページ表示時に自動入力する</div>
+          <div class="tpa-toggle-text">
+            <div class="tpa-toggle-title">ページ表示時に自動入力する</div>
             <div class="tpa-toggle-desc">ONにすると入力欄がある画面を開いたときに空欄へ自動入力します（同行者専用画面では誤入力防止のため確認表示します）</div>
           </div>
-          <input type="checkbox" class="tpa-checkbox" id="tpa-s-autoFillOnLoad" ${store.settings.autoFillOnLoad ? 'checked' : ''}>
+          <button type="button" role="switch" aria-checked="${store.settings.autoFillOnLoad ? 'true' : 'false'}" class="tpa-switch ${store.settings.autoFillOnLoad ? 'on' : ''}" id="tpa-s-autoFillOnLoad">${store.settings.autoFillOnLoad ? 'ON' : 'OFF'}</button>
         </div>
         <div class="tpa-toggle-row">
-          <div>
-            <div style="font-weight:700;">既に入力済みの欄も上書きする</div>
+          <div class="tpa-toggle-text">
+            <div class="tpa-toggle-title">既に入力済みの欄も上書きする</div>
             <div class="tpa-toggle-desc">通常はOFF推奨（ぴあ会員の初期表示値を消さないため）</div>
           </div>
-          <input type="checkbox" class="tpa-checkbox" id="tpa-s-overwriteExisting" ${store.settings.overwriteExisting ? 'checked' : ''}>
+          <button type="button" role="switch" aria-checked="${store.settings.overwriteExisting ? 'true' : 'false'}" class="tpa-switch ${store.settings.overwriteExisting ? 'on' : ''}" id="tpa-s-overwriteExisting">${store.settings.overwriteExisting ? 'ON' : 'OFF'}</button>
         </div>
         <div class="tpa-toggle-row">
-          <div>
-            <div style="font-weight:700;">「全角」指定の住所を自動変換</div>
+          <div class="tpa-toggle-text">
+            <div class="tpa-toggle-title">「全角」指定の住所を自動変換</div>
             <div class="tpa-toggle-desc">番地「1-2-3」を「１－２－３」へ自動調整</div>
           </div>
-          <input type="checkbox" class="tpa-checkbox" id="tpa-s-autoFullWidthAddress" ${store.settings.autoFullWidthAddress ? 'checked' : ''}>
+          <button type="button" role="switch" aria-checked="${store.settings.autoFullWidthAddress ? 'true' : 'false'}" class="tpa-switch ${store.settings.autoFullWidthAddress ? 'on' : ''}" id="tpa-s-autoFullWidthAddress">${store.settings.autoFullWidthAddress ? 'ON' : 'OFF'}</button>
         </div>
       </div>
 
@@ -2502,14 +2570,18 @@
       });
     }
 
-    // 動作設定トグル
+    // 動作設定トグル（ホストサイトのcheckbox CSS干渉を避ける独自ON/OFFスイッチ）
     const bindToggle = (id, key) => {
-      const cb = body.querySelector(`#${id}`);
-      if (cb) {
-        cb.addEventListener('change', () => {
-          store.settings[key] = cb.checked;
+      const btn = body.querySelector(`#${id}`);
+      if (btn) {
+        btn.addEventListener('click', () => {
+          const next = !store.settings[key];
+          store.settings[key] = next;
+          btn.classList.toggle('on', next);
+          btn.setAttribute('aria-checked', next ? 'true' : 'false');
+          btn.textContent = next ? 'ON' : 'OFF';
           saveStore();
-          showToast('設定を変更しました');
+          showToast(next ? 'ON に変更しました' : 'OFF に変更しました');
         });
       }
     };

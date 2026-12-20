@@ -140,7 +140,11 @@ class FakeElement extends FakeNode {
     return this.children.filter(c => c.tagName === 'OPTION');
   }
   get selectedIndex() {
-    if (this._selectedIndex === undefined) return this.options.length > 0 ? 0 : -1;
+    if (this._selectedIndex === undefined) {
+      const defIdx = this.options.findIndex(o => o.defaultSelected);
+      if (defIdx >= 0) return defIdx;
+      return this.options.length > 0 ? 0 : -1;
+    }
     return this._selectedIndex;
   }
   set selectedIndex(i) { this._selectedIndex = i; }
@@ -168,6 +172,7 @@ class FakeElement extends FakeNode {
     if (key === 'readonly') this.readOnly = true;
     if (key === 'hidden') this.hidden = true;
     if (key === 'checked') this.checked = true;
+    if (key === 'selected') this.defaultSelected = true;
   }
   getAttribute(k) {
     const key = k.toLowerCase();
@@ -731,6 +736,116 @@ await test('シナリオ7: 通常DOM上の自UI(#tpa-root)内フォームは完�
   assert.equal(pageEmail.value, 'hanako@example.com');
   assert.equal(settingsLastName.value, '');
   assert.equal(settingsEmail.value, '');
+});
+
+// --- Scenario 8: チケットぴあ本番会員登録ページ(RegisterNormalAction.do)の完全再現 ---
+await test('シナリオ8: チケットぴあ本番会員登録(RegisterNormalAction.do)実HTML再現', async () => {
+  const { api, body, doc } = createTestEnvironment('ticket-account.pia.jp');
+
+  const wrapPiaRow = (labelText, innerNodes) =>
+    h('div', { class: 'column2 column2--registerForm' }, [
+      h('div', { class: 'column2--registerForm--narrow' }, [
+        h('p', { class: 'text fontWeight--bold' }, labelText),
+        h('div', { class: 'required' }, '必須'),
+      ]),
+      h('div', { class: 'column2--registerForm--wide' }, [
+        h('div', { class: 'tooltipArea tooltipArea--attention' }, [
+          h('div', { class: 'tooltipArea__outher--absolute' }),
+          ...innerNodes,
+        ]),
+      ]),
+    ]);
+
+  const mail1 = h('input', { id: 'mail1', type: 'text', name: 'email1', placeholder: '(例) pia.taro@pia.co.jp', class: 'formInputText__input enq-item' });
+  const pass1 = h('input', { id: 'password', type: 'password', name: 'passwd', class: 'formInputText__input' });
+  const pass2 = h('input', { id: 'password2', type: 'password', name: 'passwdConfirm', class: 'formInputText__input' });
+  const lastNm = h('input', { id: 'surname', type: 'text', name: 'lastNm', placeholder: '全角', class: 'formInputText__input enq-item buyer_last_name js-autoKana-origin' });
+  const fastNm = h('input', { id: 'name', type: 'text', name: 'fastNm', placeholder: '全角', class: 'formInputText__input enq-item buyer_first_name js-autoKana-origin' });
+  const lastKn = h('input', { id: 'surnamekana', type: 'text', name: 'lastKn', placeholder: '全角カタカナ', class: 'formInputText__input enq-item buyer_last_name_kana' });
+  const fastKn = h('input', { id: 'namekana', type: 'text', name: 'fastKn', placeholder: '全角カタカナ', class: 'formInputText__input enq-item buyer_first_name_kana' });
+
+  // ぴあ本番と同じく value属性なし＆カスタムCSSでラジオ本体は opacity:0
+  const sex1 = h('input', { type: 'radio', name: 'sexTyp', id: 'sexTyp1', class: 'formInputRadio__input enq-item' });
+  const sex2 = h('input', { type: 'radio', name: 'sexTyp', id: 'sexTyp2', class: 'formInputRadio__input enq-item' });
+  const sex3 = h('input', { type: 'radio', name: 'sexTyp', id: 'sexTyp3', class: 'formInputRadio__input enq-item' });
+  const sex4 = h('input', { type: 'radio', name: 'sexTyp', id: 'sexTyp4', class: 'formInputRadio__input enq-item' });
+  [sex1, sex2, sex3, sex4].forEach(r => { r.style.opacity = '0'; });
+
+  const birthdY = h('select', { name: 'birthdY', id: 'year', class: 'formSelect__select' }, [
+    h('option', { value: '1989' }, '1989年'),
+    h('option', { value: '1990', selected: 'selected' }, '1990年'),
+    h('option', { value: '1995' }, ''),
+    h('option', { value: '2000' }, '2000年'),
+  ]);
+  const birthdM = h('select', { name: 'birthdM', id: 'month', class: 'formSelect__select' }, [
+    h('option', { value: '' }, '選択してください'),
+    ...Array.from({ length: 12 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0') }, `${i + 1}月`)),
+  ]);
+  const birthdD = h('select', { name: 'birthdD', id: 'day', class: 'formSelect__select' }, [
+    h('option', { value: '' }, '選択してください'),
+    ...Array.from({ length: 31 }, (_, i) => h('option', { value: String(i + 1).padStart(2, '0') }, `${i + 1}日`)),
+  ]);
+
+  const tel1 = h('input', { id: 'tel1', type: 'tel', name: 'telno1', maxlength: '5', placeholder: '090' });
+  const tel2 = h('input', { id: 'tel2', type: 'tel', name: 'telno2', maxlength: '4', placeholder: '1234' });
+  const tel3 = h('input', { id: 'tel3', type: 'tel', name: 'telno3', maxlength: '4', placeholder: '5678' });
+
+  const news1 = h('input', { type: 'radio', name: 'sendMembNewsMlFlg', id: 'sendMembNewsMlFlg1', checked: 'checked' });
+  const news2 = h('input', { type: 'radio', name: 'sendMembNewsMlFlg', id: 'sendMembNewsMlFlg2' });
+  const terms = h('input', { type: 'checkbox', name: 'terms_of_use', id: 'terms_of_use' });
+
+  body.appendChild(h('form', { id: 'form_id', name: 'NT0202S03Form' }, [
+    h('section', { class: 'content__section' }, [
+      h('h2', { class: 'h2Title' }, '会員情報'),
+      h('div', { class: 'content__inner' }, [
+        wrapPiaRow('ぴあ会員ID（メールアドレス）', [h('p', { class: 'formInputText' }, [mail1])]),
+        wrapPiaRow('パスワード', [h('p', { class: 'formInputText' }, [pass1])]),
+        wrapPiaRow('パスワード再入力', [h('p', { class: 'formInputText' }, [pass2])]),
+        wrapPiaRow('姓', [h('p', { class: 'formInputText' }, [lastNm])]),
+        wrapPiaRow('名', [h('p', { class: 'formInputText' }, [fastNm])]),
+        wrapPiaRow('セイ', [h('p', { class: 'formInputText' }, [lastKn])]),
+        wrapPiaRow('メイ', [h('p', { class: 'formInputText' }, [fastKn])]),
+        wrapPiaRow('性別', [
+          h('ul', { class: 'list--side list--gender' }, [
+            h('li', {}, [sex1, h('label', { for: 'sexTyp1' }, '男性')]),
+            h('li', {}, [sex2, h('label', { for: 'sexTyp2' }, '女性')]),
+            h('li', {}, [sex3, h('label', { for: 'sexTyp3' }, 'その他')]),
+            h('li', {}, [sex4, h('label', { for: 'sexTyp4' }, '回答しない')]),
+          ]),
+        ]),
+        wrapPiaRow('生年月日', [h('div', { class: 'formSelect' }, [birthdY, birthdM, birthdD])]),
+        wrapPiaRow('電話番号', [h('p', { class: 'formInputText' }, [tel1, h('span', {}, '-'), tel2, h('span', {}, '-'), tel3])]),
+        wrapPiaRow('メール配信設定', [
+          h('ul', { class: 'list--side' }, [
+            h('li', {}, [news1, h('label', { for: 'sendMembNewsMlFlg1' }, '受信する')]),
+            h('li', {}, [news2, h('label', { for: 'sendMembNewsMlFlg2' }, '受信しない')]),
+          ]),
+        ]),
+        h('p', { class: 'formInputCheckBox' }, [terms, h('label', { for: 'terms_of_use' }, '会員規約に同意する')]),
+      ]),
+    ]),
+  ]));
+
+  const res = await api.executeFill({ fallbackProfile: mainProfile, overwrite: false, rootDoc: doc });
+  assert.equal(mail1.value, 'hanako@example.com');
+  assert.equal(pass1.value, '');
+  assert.equal(pass2.value, '');
+  assert.equal(lastNm.value, '山田');
+  assert.equal(fastNm.value, '花子');
+  assert.equal(lastKn.value, 'ヤマダ');
+  assert.equal(fastKn.value, 'ハナコ');
+  assert.equal(sex2.checked, true);
+  assert.equal(sex1.checked, false);
+  assert.equal(birthdY.value, '1995');
+  assert.equal(birthdM.value, '04');
+  assert.equal(birthdD.value, '15');
+  assert.equal(tel1.value, '090');
+  assert.equal(tel2.value, '1234');
+  assert.equal(tel3.value, '5678');
+  assert.equal(news1.checked, true);
+  assert.equal(news2.checked, false);
+  assert.equal(terms.checked, false);
+  assert.equal(res.filledCount, 12);
 });
 
 console.log(`\n🎉 全 ${passed} 件のテストに合格しました！`);

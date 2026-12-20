@@ -2,7 +2,7 @@
 // @name         チケットぴあ 入力補助ツール（汎用プロフィール入力）
 // @namespace    https://github.com/kunekune369/ticket-pia-autofill
 // @homepageURL  https://github.com/kunekune369/ticket-pia-autofill
-// @version      1.0.2
+// @version      1.0.3
 // @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。Android Firefox / Windows対応。
 // @author       kunekune369
 // @match        https://*.pia.jp/*
@@ -397,24 +397,52 @@
   // =========================================================================
   // 4. DOM・ラベル解析・フィールド自動判定エンジン
   // =========================================================================
-  function isVisibleElement(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (el.disabled || el.readOnly) return false;
-    let cur = el;
+  function isElementOrAncestorsHidden(el, skipSelfStyle) {
+    let cur = skipSelfStyle ? el.parentElement : el;
     while (cur && cur.nodeType === 1) {
-      if (cur.hidden) return false;
+      if (cur.hidden) return true;
       const style = window.getComputedStyle ? window.getComputedStyle(cur) : null;
       if (style) {
         if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-          return false;
+          return true;
         }
       }
       cur = cur.parentElement;
     }
+    return false;
+  }
+
+  function findExplicitLabelFor(el) {
+    if (!el || !el.id) return null;
+    try {
+      const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(el.id) : el.id.replace(/(["\\])/g, '\\$1');
+      const scope = el.ownerDocument || document;
+      return scope.querySelector(`label[for="${safeId}"]`);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function isVisibleElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.disabled || el.readOnly) return false;
+    const isRadio = el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'radio';
+    if (isRadio) {
+      // 親コンテナ（非表示タブ等）が隠れていれば除外
+      if (isElementOrAncestorsHidden(el, true)) return false;
+      // チケットぴあ等のカスタムラジオ（本体は opacity:0 / display:none で <label> を表示）はラベル可視なら対象に含める
+      if (!isElementOrAncestorsHidden(el, false)) return true;
+      const explicitLbl = findExplicitLabelFor(el);
+      if (explicitLbl && !isElementOrAncestorsHidden(explicitLbl, false)) return true;
+      const wrapLbl = el.closest && el.closest('label');
+      if (wrapLbl && !isElementOrAncestorsHidden(wrapLbl, false)) return true;
+      return false;
+    }
+    if (isElementOrAncestorsHidden(el, false)) return false;
     if (typeof el.getBoundingClientRect === 'function') {
       const rect = el.getBoundingClientRect();
       const hasLayoutEngine = document.documentElement && document.documentElement.clientWidth > 0;
-      if (hasLayoutEngine && rect.width === 0 && rect.height === 0 && el.type !== 'radio' && el.type !== 'checkbox') {
+      if (hasLayoutEngine && rect.width === 0 && rect.height === 0) {
         return false;
       }
     }
@@ -423,6 +451,24 @@
 
   function cleanText(text) {
     return String(text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function cleanLabelBadges(text) {
+    return cleanText(
+      String(text || '')
+        .replace(/(?:^|\s)[（(\[]?(?:必須|任意|※必須|※任意)[）)\]]?(?=\s|$)/g, ' ')
+        .replace(/\s*\*+\s*$/g, '')
+    );
+  }
+
+  function extractSemanticClasses(el) {
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (!cls) return '';
+    const tokens = cls.split(/\s+/).filter(t => {
+      if (/^js[-_]/i.test(t) || /autokana/i.test(t)) return false;
+      return /(?:last|first|fast|sur|family|given|kana|tel|phone|mail|zip|postal|pref|addr|birth|gender|sex|buyer|companion|member)/i.test(t);
+    });
+    return tokens.join(' ');
   }
 
   function extractElementTextWithoutControls(el) {
@@ -559,16 +605,32 @@
       };
     }
 
-    // 3) 一般的なフォーム行・グループ構造（div / li / fieldset）
+    // 3) 一般的なフォーム行・グループ構造（div / li / fieldset、および2カラムdivレイアウト）
     let curr = el.parentElement;
-    for (let depth = 0; depth < 4 && curr && curr !== document.body && curr.tagName !== 'FORM'; depth++) {
-      const inputsInBox = curr.querySelectorAll('input:not([type="hidden"]), select, textarea');
-      if (inputsInBox.length <= 4) {
+    for (let depth = 0; depth < 5 && curr && curr !== document.body && !['FORM', 'MAIN'].includes(curr.tagName); depth++) {
+      const controlsInBox = Array.from(curr.querySelectorAll('input:not([type="hidden"]), select, textarea'));
+      // 同名ラジオグループは1項目としてカウントする
+      const seenR = new Set();
+      let logicalCount = 0;
+      for (const c of controlsInBox) {
+        if (c.tagName === 'INPUT' && (c.type || '').toLowerCase() === 'radio') {
+          const rk = c.name || c.id;
+          if (!seenR.has(rk)) {
+            seenR.add(rk);
+            logicalCount++;
+          }
+        } else {
+          logicalCount++;
+        }
+      }
+
+      if (logicalCount <= 4) {
+        // 3a) 直下にラベル要素がある場合
         const labelEl = curr.querySelector(
           ':scope > label, :scope > .label, :scope > .form-label, :scope > .title, :scope > .heading, :scope > legend, :scope > p, :scope > h3, :scope > h4, :scope > h5, :scope > div[class*="label"], :scope > div[class*="title"]'
         );
-        if (labelEl && !labelEl.contains(el) && !labelEl.querySelector('input, select, textarea')) {
-          const text = extractElementTextWithoutControls(labelEl);
+        if (labelEl && !labelEl.contains(el) && !labelEl.querySelector('input:not([type="hidden"]), select, textarea')) {
+          const text = cleanLabelBadges(extractElementTextWithoutControls(labelEl));
           if (text && text.length <= 100) {
             const boxNote = extractElementTextWithoutControls(curr);
             return {
@@ -576,6 +638,26 @@
               groupLabel: text,
               groupNote: boxNote.length <= 160 ? boxNote : '',
             };
+          }
+        }
+
+        // 3b) 2カラムdivレイアウト（チケットぴあ .column2--registerForm 等：左/上ブロックが見出し、右/下ブロックに入力欄）
+        const children = Array.from(curr.children);
+        const branchIdx = children.findIndex(ch => ch === el || ch.contains(el));
+        if (branchIdx > 0) {
+          for (let i = branchIdx - 1; i >= 0; i--) {
+            const sib = children[i];
+            if (!sib.querySelector('input:not([type="hidden"]), select, textarea')) {
+              const text = cleanLabelBadges(extractElementTextWithoutControls(sib));
+              if (text && text.length <= 80) {
+                const boxNote = extractElementTextWithoutControls(children[branchIdx]);
+                return {
+                  container: curr,
+                  groupLabel: text,
+                  groupNote: boxNote.length <= 160 ? boxNote : '',
+                };
+              }
+            }
           }
         }
       }
@@ -628,7 +710,8 @@
   function isExcludedControl(el, meta) {
     const tag = el.tagName;
     const type = (el.type || '').toLowerCase();
-    if (tag === 'INPUT' && ['hidden', 'password', 'file', 'submit', 'button', 'image', 'reset', 'search'].includes(type)) {
+    // checkbox（利用規約同意・メルマガ等）は安全のため自動入力対象外
+    if (tag === 'INPUT' && ['hidden', 'password', 'file', 'submit', 'button', 'image', 'reset', 'search', 'checkbox'].includes(type)) {
       return true;
     }
     if (el.closest && el.closest('[role="search"], nav')) {
@@ -718,10 +801,19 @@
 
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
     const type = (el.type || '').toLowerCase();
-    const ownSig = `${meta.name} ${meta.id} ${meta.placeholder} ${meta.ownLabel}`;
+    const semCls = extractSemanticClasses(el);
+    const ownSig = `${meta.name} ${meta.id} ${semCls} ${meta.placeholder} ${meta.ownLabel}`;
     const groupSig = `${meta.groupLabel}`;
     const allSig = `${ownSig} ${groupSig}`;
     const hintSig = `${meta.placeholder} ${meta.ownLabel} ${meta.groupLabel} ${meta.groupNote}`;
+
+    // ラジオボタンは「性別」のみを対象とし、メール配信設定等の別項目へ誤爆させない
+    if (el.tagName === 'INPUT' && type === 'radio') {
+      if (/性別|gender|sex/i.test(allSig)) {
+        return { fieldType: 'gender', confidence: 94, hintSig };
+      }
+      return null;
+    }
 
     // 0.5 ユーザー定義カスタム項目キーワード一致（明示登録を汎用推定より優先）
     const activeProfile = getActiveProfile();
@@ -742,7 +834,7 @@
     const sibIndex = textSiblings.indexOf(el);
     const sibCount = textSiblings.length;
 
-    const isKana = /カナ|かな|ﾌﾘｶﾞﾅ|フリガナ|ふりがな|ﾖﾐｶﾞﾅ|ヨミガナ|よみがな|kana|furigana|ruby|yomi/i.test(allSig);
+    const isKana = /カナ|かな|ﾌﾘｶﾞﾅ|フリガナ|ふりがな|ﾖﾐｶﾞﾅ|ヨミガナ|よみがな|kana|furigana|ruby|yomi|lastkn|firstkn|fastkn|(?:^|[\s(（・/])(?:セイ|メイ)(?:$|[\s)）])/i.test(allSig);
     const isRomaji = /ローマ字|ﾛｰﾏ字|英字|アルファベット|romaji|roman|alphabet|english.?name/i.test(allSig);
 
     // 1. 都道府県セレクトはラベル無しでも選択肢から確実判定
@@ -788,8 +880,8 @@
       if (sibCount === 3) {
         return { fieldType: ['telPart1', 'telPart2', 'telPart3'][sibIndex], confidence: 93, hintSig };
       }
-      // name="tel1", "tel2", "tel3" パターン
-      const telPartMatch = `${meta.name} ${meta.id}`.match(/(?:tel|phone)[_-]?([123])\b/i);
+      // name="tel1", "telno1", "phone1" パターン
+      const telPartMatch = `${meta.name} ${meta.id}`.match(/(?:telno|tel|phone)[_-]?([123])\b/i);
       if (telPartMatch && el.maxLength > 0 && el.maxLength <= 5) {
         return { fieldType: ['telPart1', 'telPart2', 'telPart3'][parseInt(telPartMatch[1], 10) - 1], confidence: 90, hintSig };
       }
@@ -851,8 +943,8 @@
 
     // 9. フリガナ（漢字の氏名より先に必ず判定！）
     if (isKana) {
-      const kanaLastRe = /(姓|セイ|せい|苗字|名字|sei|family|last|lname|kana[_-]?1|ヤマダ|やまだ|スズキ|サトウ)/i;
-      const kanaFirstRe = /(メイ|めい|mei|given|first|fname|kana[_-]?2|タロウ|ハナコ|たろう|はなこ)/i;
+      const kanaLastRe = /(姓|セイ|せい|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last(?:_?name|kn|kana)?|lname|kana[_-]?1|ヤマダ|やまだ|スズキ|サトウ)/i;
+      const kanaFirstRe = /(メイ|めい|\bmei\b|[_-]mei|mei[_-]|given|first(?:_?name|kn|kana)?|fastkn|fname|kana[_-]?2|タロウ|ハナコ|たろう|はなこ)/i;
       const kanaFirstKanjiRe = /(?:^|[\s(（・/])名(?:$|[\s)）])/;
       const ownLast = kanaLastRe.test(ownSig);
       const ownFirst = kanaFirstRe.test(ownSig) || kanaFirstKanjiRe.test(ownSig);
@@ -865,7 +957,7 @@
       if (sibCount === 2) {
         return { fieldType: sibIndex === 0 ? 'lastNameKana' : 'firstNameKana', confidence: 90, hintSig };
       }
-      // 1行に1項目（例: <th>フリガナ（セイ）</th><td><input name="q3"></td>）
+      // 1行に1項目（例: <th>フリガナ（セイ）</th><td><input name="q3"></td>、またはぴあの「セイ」「メイ」行）
       if (sibCount === 1) {
         const gLast = kanaLastRe.test(groupSig);
         const gFirst = kanaFirstRe.test(groupSig) || kanaFirstKanjiRe.test(groupSig);
@@ -876,8 +968,8 @@
     }
 
     // 10. ローマ字氏名
-    if (isRomaji && /氏名|名前|name|姓|名|family|given|last|first/i.test(allSig)) {
-      const romLastRe = /(姓|family|last|lname|sei|yamada|tanaka)/i;
+    if (isRomaji && /氏名|名前|name|姓|名|surname|family|given|last|first/i.test(allSig)) {
+      const romLastRe = /(姓|surname|family|last|lname|sei|yamada|tanaka)/i;
       const romFirstRe = /(given|first|fname|mei|taro|hanako)/i;
       const romFirstKanjiRe = /(?:^|[\s(（・/])名(?:$|[\s)）])/;
       const ownLast = romLastRe.test(ownSig);
@@ -902,9 +994,12 @@
 
     // 11. 氏名（漢字）
     const isNonPersonName = /会社名|法人名|団体名|学校名|建物名|マンション名|都道府県名|市区町村名|ユーザー名|ユーザ名|ログイン名|ニックネーム|ハンドル|推し|お目当て|好き|応援|出演|メンバー名|チーム名|グループ名|曲名|作品名|店舗名|最寄|駅名|備考|メッセージ|感想|要望|自由記述/i.test(allSig);
-    if (!isNonPersonName && /氏名|お名前|名前|ご氏名|申込者名|購入者名|来場者名|同行者名|受取人|宛名|姓|苗字|名字|family.?name|given.?name|last.?name|first.?name|full.?name|\b(?:sei|mei|kanji)\b|(?:^|[_-])(sei|mei|name)([_-]|\d|$)/i.test(allSig)) {
-      const nameLastRe = /(姓|苗字|名字|\bsei\b|[_-]sei|sei[_-]|family|last.?name|lname|name[_-]?1|kanji[_-]?1|山田|鈴木|佐藤|田中)/i;
-      const nameFirstRe = /(\bmei\b|[_-]mei|mei[_-]|given|first.?name|fname|name[_-]?2|kanji[_-]?2|太郎|花子)/i;
+    const hasNameTrigger =
+      /氏名|お名前|名前|ご氏名|申込者名|購入者名|来場者名|同行者名|受取人|宛名|姓|苗字|名字|surname|family.?n(?:a)?m|given.?n(?:a)?m|last.?n(?:a)?m|first.?n(?:a)?m|fast.?n(?:a)?m|full.?name|\b(?:sei|mei|kanji|name)\b|(?:^|[_-])(sei|mei|name)([_-]|\d|$)/i.test(allSig) ||
+      /(?:^|[\s(（・/])名(?:$|[\s)）])/.test(allSig);
+    if (!isNonPersonName && hasNameTrigger) {
+      const nameLastRe = /(姓|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last.?n(?:a)?m|lname|name[_-]?1|kanji[_-]?1|山田|鈴木|佐藤|田中)/i;
+      const nameFirstRe = /(\bmei\b|[_-]mei|mei[_-]|given|first.?n(?:a)?m|fast.?n(?:a)?m|fname|name[_-]?2|kanji[_-]?2|太郎|花子)/i;
       const nameFirstKanjiRe = /(?:^|[\s(（・/])名(?:$|[\s)）])/;
       const ownLast = nameLastRe.test(ownSig);
       const ownFirst = nameFirstRe.test(ownSig) || nameFirstKanjiRe.test(ownSig);
@@ -1221,38 +1316,45 @@
     return false;
   }
 
-  function selectGenderRadio(el, genderValue) {
-    if (!genderValue) return false;
+  function selectGenderRadio(el, genderValue, overwrite) {
+    if (!genderValue) return null;
     const scope = el.form || document;
     const radios = el.name
       ? Array.from(scope.querySelectorAll(`input[type="radio"][name="${el.name.replace(/(["\\])/g, '\\$1')}"]`))
       : [el];
 
     const genderRegex =
-      genderValue === 'male' ? /男|male|^m$|^1$/i :
-      genderValue === 'female' ? /女|female|^f$|^2$/i :
-      /その他|回答しない|other|^3$|^9$/i;
+      genderValue === 'male' ? /男|\bmale\b|^m$|^1$/i :
+      genderValue === 'female' ? /女|\bfemale\b|^f$|^2$/i :
+      /その他|回答しない|\bother\b|^3$|^9$/i;
 
     const alreadyChecked = radios.some(r => r.checked);
-    if (alreadyChecked && !store.settings.overwriteExisting) {
-      return false;
+    if (alreadyChecked && !overwrite) {
+      return null;
     }
 
     const hit = radios.find(r => {
       const lbl = getOwnLabelText(r);
-      const val = r.value || '';
+      const val = r.getAttribute('value') || '';
       if (genderValue === 'male' && /女|female/i.test(lbl + ' ' + val)) return false;
       if (genderValue === 'female' && /男|\bmale\b/i.test(lbl + ' ' + val)) return false;
       return genderRegex.test(lbl) || genderRegex.test(val);
     });
 
     if (hit) {
-      hit.checked = true;
+      const wasChecked = hit.checked;
+      // サイト側のクリック検証（js-valid-is-required等）を確実に発火させる
+      if (typeof hit.click === 'function' && !wasChecked) {
+        hit.click();
+      }
+      if (!hit.checked) {
+        hit.checked = true;
+      }
       hit.dispatchEvent(new Event('input', { bubbles: true }));
       hit.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      return hit;
     }
-    return false;
+    return null;
   }
 
   function highlightElement(el) {
@@ -1276,7 +1378,17 @@
     if (!el || el.disabled || el.readOnly) return false;
 
     if (el.tagName === 'SELECT') {
-      const isEmpty = !el.value || el.selectedIndex <= 0 && /選択|--|—|選んで/.test(el.options[el.selectedIndex]?.textContent || '');
+      const selOpt = el.options[el.selectedIndex];
+      const hasEmptyOption = Array.from(el.options).some(o => !o.value);
+      // ぴあの生年セレクト等、空選択肢がなく初期値(例:1990)が仮選択されている場合は上書きを許可
+      const isDefaultPlaceholderYear =
+        item.fieldType === 'birthYear' &&
+        !hasEmptyOption &&
+        Boolean(selOpt && (selOpt.defaultSelected || selOpt.getAttribute('selected') !== null));
+      const isEmpty =
+        !el.value ||
+        (el.selectedIndex <= 0 && /選択|--|—|選んで/.test(selOpt?.textContent || '')) ||
+        isDefaultPlaceholderYear;
       if (!overwrite && !isEmpty) return false;
       const ok = selectBestOption(el, value, item.fieldType);
       if (ok) highlightElement(el);
@@ -1284,9 +1396,13 @@
     }
 
     if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'radio') {
-      const ok = selectGenderRadio(el, value);
-      if (ok) highlightElement(el.parentElement || el);
-      return ok;
+      const hit = selectGenderRadio(el, value, overwrite);
+      if (hit) {
+        const highlightTarget = findExplicitLabelFor(hit) || hit.parentElement || hit;
+        highlightElement(highlightTarget);
+        return true;
+      }
+      return false;
     }
 
     if (!overwrite && String(el.value || '').trim() !== '') {

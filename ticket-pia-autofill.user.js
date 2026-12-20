@@ -2,7 +2,7 @@
 // @name         チケットぴあ 入力補助ツール（汎用プロフィール入力）
 // @namespace    https://github.com/kunekune369/ticket-pia-autofill
 // @homepageURL  https://github.com/kunekune369/ticket-pia-autofill
-// @version      1.0.0
+// @version      1.0.1
 // @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。Android Firefox / Windows対応。
 // @author       kunekune369
 // @match        https://*.pia.jp/*
@@ -957,8 +957,8 @@
     const doc = rootDoc || document;
     const siteProfile = getSiteProfile();
     const rawControls = Array.from(doc.querySelectorAll('input, select, textarea')).filter(el => {
-      // 自分のUI(Shadow DOM外には無いが念のため)を除外
-      if (el.closest && el.closest('#tpa-shadow-host')) return false;
+      // 自分のUIパネル内の入力欄は絶対にスキャン対象に含めない
+      if (el.closest && el.closest('#tpa-root')) return false;
       return isVisibleElement(el);
     });
 
@@ -1363,10 +1363,11 @@
   }
 
   // =========================================================================
-  // 6. UI コンポーネント（Shadow DOM で完全分離・Android親指操作最適化）
+  // 6. UI コンポーネント（通常DOM + #tpa-root スコープCSS / Android Firefox IME完全対応）
+  //    ※Android版Firefox(GeckoView)ではShadow DOM内のinputで文字削除(Backspace)が
+  //      効かなくなる既知不具合があるため、通常DOM上にスコープCSSで安全に構築します。
   // =========================================================================
-  let shadowRoot = null;
-  let hostEl = null;
+  let uiRoot = null;
   let panelOpen = false;
   let currentTab = 'fill'; // 'fill' | 'chips' | 'settings'
   let editingProfileId = store.activeProfileId;
@@ -1374,10 +1375,14 @@
   let roleSelections = {}; // { applicant: 'main', companion_1: '...' }
   let lastDetectedFields = [];
 
+  function uiById(id) {
+    return uiRoot ? uiRoot.querySelector(`#${id}`) : null;
+  }
+
   // ページ上で最後にフォーカスされた入力欄を記憶（個別チップ入力用）
   document.addEventListener('focusin', e => {
     const target = e.target;
-    if (!target || (hostEl && hostEl.contains(target))) return;
+    if (!target || (uiRoot && uiRoot.contains(target))) return;
     if (
       (target.tagName === 'INPUT' && !['hidden', 'password', 'submit', 'button', 'radio', 'checkbox', 'file'].includes((target.type || '').toLowerCase())) ||
       target.tagName === 'TEXTAREA'
@@ -1388,16 +1393,27 @@
 
   function buildStyles() {
     return `
-      :host {
-        all: initial;
+      #tpa-root {
         font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
         color: #1f2937;
         font-size: 14px;
         line-height: 1.45;
+        text-align: left;
+        letter-spacing: normal;
+        font-weight: 400;
       }
-      * { box-sizing: border-box; }
+      #tpa-root *, #tpa-root *::before, #tpa-root *::after {
+        box-sizing: border-box;
+      }
+      #tpa-root button {
+        font-family: inherit;
+        line-height: 1.3;
+        margin: 0;
+        text-transform: none;
+        background-image: none;
+      }
 
-      .tpa-launcher {
+      #tpa-root .tpa-launcher {
         position: fixed;
         right: 12px;
         z-index: 2147483640;
@@ -1415,17 +1431,20 @@
         cursor: pointer;
         touch-action: none;
         user-select: none;
+        -webkit-user-select: none;
         opacity: 0.94;
         transition: transform 0.15s ease, opacity 0.15s ease;
+        width: auto;
+        height: auto;
       }
-      .tpa-launcher:active { transform: scale(0.96); }
-      .tpa-launcher.minimized {
+      #tpa-root .tpa-launcher:active { transform: scale(0.96); }
+      #tpa-root .tpa-launcher.minimized {
         right: 0;
         border-radius: 999px 0 0 999px;
         padding: 10px 10px 10px 12px;
         opacity: 0.78;
       }
-      .tpa-badge {
+      #tpa-root .tpa-badge {
         background: #fbbf24;
         color: #111827;
         font-size: 12px;
@@ -1436,22 +1455,23 @@
         text-align: center;
       }
 
-      .tpa-backdrop {
+      #tpa-root .tpa-backdrop {
         position: fixed;
         inset: 0;
         background: rgba(15, 23, 42, 0.42);
         z-index: 2147483641;
         display: none;
       }
-      .tpa-backdrop.open { display: block; }
+      #tpa-root .tpa-backdrop.open { display: block; }
 
-      .tpa-panel {
+      #tpa-root .tpa-panel {
         position: fixed;
         right: 14px;
         bottom: 14px;
         width: min(420px, calc(100vw - 20px));
         max-height: 85vh;
         background: #ffffff;
+        color: #1f2937;
         border-radius: 18px;
         box-shadow: 0 20px 50px rgba(15, 23, 42, 0.3);
         z-index: 2147483642;
@@ -1459,20 +1479,21 @@
         flex-direction: column;
         overflow: hidden;
       }
-      .tpa-panel.open { display: flex; }
+      #tpa-root .tpa-panel.open { display: flex; }
 
       @media (max-width: 600px) {
-        .tpa-panel {
+        #tpa-root .tpa-panel {
           left: 0;
           right: 0;
           bottom: 0;
           width: 100vw;
           max-height: 88vh;
+          max-height: 88dvh;
           border-radius: 18px 18px 0 0;
         }
       }
 
-      .tpa-header {
+      #tpa-root .tpa-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1481,19 +1502,20 @@
         color: #fff;
         flex-shrink: 0;
       }
-      .tpa-header-title {
+      #tpa-root .tpa-header-title {
         font-size: 15px;
         font-weight: 700;
         display: flex;
         align-items: center;
         gap: 6px;
+        color: #fff;
       }
-      .tpa-header-actions {
+      #tpa-root .tpa-header-actions {
         display: flex;
         align-items: center;
         gap: 6px;
       }
-      .tpa-icon-btn {
+      #tpa-root .tpa-icon-btn {
         background: rgba(255,255,255,0.18);
         color: #fff;
         border: none;
@@ -1502,16 +1524,18 @@
         font-size: 13px;
         font-weight: 600;
         cursor: pointer;
+        width: auto;
+        height: auto;
       }
-      .tpa-icon-btn:hover { background: rgba(255,255,255,0.28); }
+      #tpa-root .tpa-icon-btn:hover { background: rgba(255,255,255,0.28); }
 
-      .tpa-tabs {
+      #tpa-root .tpa-tabs {
         display: flex;
         border-bottom: 1px solid #e5e7eb;
         background: #f8fafc;
         flex-shrink: 0;
       }
-      .tpa-tab {
+      #tpa-root .tpa-tab {
         flex: 1;
         border: none;
         background: transparent;
@@ -1521,27 +1545,31 @@
         color: #64748b;
         cursor: pointer;
         border-bottom: 3px solid transparent;
+        border-radius: 0;
+        height: auto;
       }
-      .tpa-tab.active {
+      #tpa-root .tpa-tab.active {
         color: #1d4ed8;
         border-bottom-color: #2563eb;
         background: #fff;
       }
 
-      .tpa-body {
+      #tpa-root .tpa-body {
         padding: 14px 16px 18px;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
         flex: 1;
+        background: #fff;
+        color: #1f2937;
       }
 
-      .tpa-profile-bar {
+      #tpa-root .tpa-profile-bar {
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
         margin-bottom: 12px;
       }
-      .tpa-pill {
+      #tpa-root .tpa-pill {
         border: 1.5px solid #cbd5e1;
         background: #fff;
         color: #334155;
@@ -1550,32 +1578,34 @@
         font-size: 13px;
         font-weight: 700;
         cursor: pointer;
+        width: auto;
+        height: auto;
       }
-      .tpa-pill.active {
+      #tpa-root .tpa-pill.active {
         border-color: #2563eb;
         background: #eff6ff;
         color: #1d4ed8;
       }
-      .tpa-pill.add {
+      #tpa-root .tpa-pill.add {
         border-style: dashed;
         color: #2563eb;
       }
 
-      .tpa-card {
+      #tpa-root .tpa-card {
         background: #f8fafc;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 12px;
         margin-bottom: 12px;
       }
-      .tpa-card-title {
+      #tpa-root .tpa-card-title {
         font-size: 13px;
         font-weight: 700;
         color: #334155;
         margin-bottom: 8px;
       }
 
-      .tpa-notice {
+      #tpa-root .tpa-notice {
         background: #fffbeb;
         border: 1px solid #fde68a;
         color: #92400e;
@@ -1584,14 +1614,15 @@
         font-size: 12.5px;
         margin-bottom: 12px;
       }
-      .tpa-notice.info {
+      #tpa-root .tpa-notice.info {
         background: #eff6ff;
         border-color: #bfdbfe;
         color: #1e40af;
       }
 
-      .tpa-btn {
+      #tpa-root .tpa-btn {
         width: 100%;
+        height: auto;
         border: none;
         border-radius: 12px;
         padding: 13px 16px;
@@ -1604,64 +1635,94 @@
         gap: 6px;
         transition: opacity 0.15s ease;
       }
-      .tpa-btn:active { opacity: 0.85; }
-      .tpa-btn-primary {
+      #tpa-root .tpa-btn:active { opacity: 0.85; }
+      #tpa-root .tpa-btn-primary {
         background: linear-gradient(135deg, #2563eb, #1d4ed8);
         color: #fff;
         box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
       }
-      .tpa-btn-secondary {
+      #tpa-root .tpa-btn-secondary {
         background: #f1f5f9;
         color: #1e293b;
         border: 1px solid #cbd5e1;
       }
-      .tpa-btn-danger {
+      #tpa-root .tpa-btn-danger {
         background: #fef2f2;
         color: #b91c1c;
         border: 1px solid #fecaca;
       }
-      .tpa-btn-sm {
+      #tpa-root .tpa-btn-sm {
         padding: 8px 12px;
         font-size: 13px;
         border-radius: 9px;
       }
 
-      .tpa-row {
+      #tpa-root .tpa-row {
         display: flex;
         gap: 8px;
         margin-bottom: 10px;
       }
-      .tpa-col { flex: 1; min-width: 0; }
+      #tpa-root .tpa-col { flex: 1; min-width: 0; }
 
-      .tpa-field { margin-bottom: 10px; }
-      .tpa-label {
+      #tpa-root .tpa-field { margin-bottom: 10px; }
+      #tpa-root label.tpa-label {
         display: block;
+        float: none;
+        width: auto;
+        margin: 0 0 4px 0;
+        padding: 0;
         font-size: 12px;
         font-weight: 700;
         color: #475569;
-        margin-bottom: 4px;
+        text-align: left;
       }
-      .tpa-input, .tpa-select, .tpa-textarea {
+      #tpa-root input.tpa-input,
+      #tpa-root select.tpa-select,
+      #tpa-root textarea.tpa-textarea {
+        display: block;
         width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        height: auto;
+        min-height: 42px;
+        margin: 0;
         border: 1.5px solid #cbd5e1;
         border-radius: 9px;
         padding: 9px 10px;
-        font-size: 15px;
+        font-family: inherit;
+        font-size: 16px;
+        line-height: 1.4;
         color: #0f172a;
-        background: #fff;
+        background: #ffffff;
+        box-shadow: none;
+        user-select: text;
+        -webkit-user-select: text;
+        pointer-events: auto;
       }
-      .tpa-input:focus, .tpa-select:focus, .tpa-textarea:focus {
+      #tpa-root input.tpa-input:focus,
+      #tpa-root select.tpa-select:focus,
+      #tpa-root textarea.tpa-textarea:focus {
         outline: none;
         border-color: #2563eb;
         box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
       }
+      #tpa-root input.tpa-checkbox {
+        width: 22px;
+        height: 22px;
+        min-width: 22px;
+        margin: 0;
+        padding: 0;
+        flex-shrink: 0;
+        accent-color: #2563eb;
+        cursor: pointer;
+      }
 
-      .tpa-chips {
+      #tpa-root .tpa-chips {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
       }
-      .tpa-chip {
+      #tpa-root .tpa-chip {
         background: #f1f5f9;
         border: 1px solid #cbd5e1;
         border-radius: 10px;
@@ -1671,22 +1732,24 @@
         cursor: pointer;
         text-align: left;
         max-width: 100%;
+        width: auto;
+        height: auto;
       }
-      .tpa-chip:active { background: #dbeafe; border-color: #2563eb; }
-      .tpa-chip-k {
+      #tpa-root .tpa-chip:active { background: #dbeafe; border-color: #2563eb; }
+      #tpa-root .tpa-chip-k {
         display: block;
         font-size: 11px;
         color: #64748b;
         font-weight: 700;
       }
-      .tpa-chip-v {
+      #tpa-root .tpa-chip-v {
         display: block;
         font-size: 13.5px;
         font-weight: 700;
         word-break: break-all;
       }
 
-      .tpa-toggle-row {
+      #tpa-root .tpa-toggle-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1694,19 +1757,19 @@
         padding: 9px 0;
         border-bottom: 1px solid #e2e8f0;
       }
-      .tpa-toggle-row:last-child { border-bottom: none; }
-      .tpa-toggle-desc { font-size: 11.5px; color: #64748b; margin-top: 2px; }
+      #tpa-root .tpa-toggle-row:last-child { border-bottom: none; }
+      #tpa-root .tpa-toggle-desc { font-size: 11.5px; color: #64748b; margin-top: 2px; }
 
-      .tpa-role-row {
+      #tpa-root .tpa-role-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
         margin-bottom: 8px;
       }
-      .tpa-role-row:last-child { margin-bottom: 0; }
+      #tpa-root .tpa-role-row:last-child { margin-bottom: 0; }
 
-      .tpa-toast {
+      #tpa-root .tpa-toast {
         position: fixed;
         left: 50%;
         bottom: 76px;
@@ -1725,20 +1788,19 @@
         max-width: 90vw;
         text-align: center;
       }
-      .tpa-toast.show {
+      #tpa-root .tpa-toast.show {
         opacity: 1;
         transform: translateX(-50%) translateY(0);
       }
 
-      .tpa-muted { font-size: 12px; color: #64748b; }
-      .tpa-divider { height: 1px; background: #e2e8f0; margin: 14px 0; }
+      #tpa-root .tpa-muted { font-size: 12px; color: #64748b; }
+      #tpa-root .tpa-divider { height: 1px; background: #e2e8f0; margin: 14px 0; }
     `;
   }
 
   let toastTimer = null;
   function showToast(msg, durationMs) {
-    if (!shadowRoot) return;
-    const toast = shadowRoot.getElementById('tpa-toast');
+    const toast = uiById('tpa-toast');
     if (!toast) return;
     toast.textContent = msg;
     toast.classList.add('show');
@@ -1758,11 +1820,11 @@
   }
 
   function updateLauncherBadge() {
-    if (!shadowRoot) return;
+    if (!uiRoot) return;
     lastDetectedFields = scanPageFields(document).filter(f => !f.isLoginForm);
-    const badge = shadowRoot.getElementById('tpa-badge');
-    const launcher = shadowRoot.getElementById('tpa-launcher');
-    const label = shadowRoot.getElementById('tpa-launcher-label');
+    const badge = uiById('tpa-badge');
+    const launcher = uiById('tpa-launcher');
+    const label = uiById('tpa-launcher-label');
     if (!launcher || !badge) return;
 
     launcher.classList.toggle('minimized', Boolean(store.settings.launcherMinimized));
@@ -2044,89 +2106,89 @@
       </div>
 
       <div class="tpa-field">
-        <label class="tpa-label">プロフィール名（例: 本人、同行者1）</label>
-        <input class="tpa-input" id="f-label" value="${escapeHtml(prof.label)}" placeholder="本人">
+        <label class="tpa-label" for="tpa-f-label">プロフィール名（例: 本人、同行者1）</label>
+        <input class="tpa-input" id="tpa-f-label" type="text" value="${escapeHtml(prof.label)}" placeholder="本人">
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">姓（漢字）</label>
-          <input class="tpa-input" id="f-lastName" value="${escapeHtml(prof.lastName)}" placeholder="山田">
+          <label class="tpa-label" for="tpa-f-lastName">姓（漢字）</label>
+          <input class="tpa-input" id="tpa-f-lastName" type="text" value="${escapeHtml(prof.lastName)}" placeholder="山田">
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">名（漢字）</label>
-          <input class="tpa-input" id="f-firstName" value="${escapeHtml(prof.firstName)}" placeholder="花子">
-        </div>
-      </div>
-
-      <div class="tpa-row">
-        <div class="tpa-col">
-          <label class="tpa-label">セイ（カタカナ）</label>
-          <input class="tpa-input" id="f-lastNameKana" value="${escapeHtml(prof.lastNameKana)}" placeholder="ヤマダ">
-        </div>
-        <div class="tpa-col">
-          <label class="tpa-label">メイ（カタカナ）</label>
-          <input class="tpa-input" id="f-firstNameKana" value="${escapeHtml(prof.firstNameKana)}" placeholder="ハナコ">
+          <label class="tpa-label" for="tpa-f-firstName">名（漢字）</label>
+          <input class="tpa-input" id="tpa-f-firstName" type="text" value="${escapeHtml(prof.firstName)}" placeholder="花子">
         </div>
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">電話番号</label>
-          <input class="tpa-input" id="f-tel" type="tel" value="${escapeHtml(prof.tel)}" placeholder="09012345678">
+          <label class="tpa-label" for="tpa-f-lastNameKana">セイ（カタカナ）</label>
+          <input class="tpa-input" id="tpa-f-lastNameKana" type="text" value="${escapeHtml(prof.lastNameKana)}" placeholder="ヤマダ">
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">郵便番号</label>
-          <input class="tpa-input" id="f-postalCode" inputmode="numeric" value="${escapeHtml(prof.postalCode)}" placeholder="1500001">
+          <label class="tpa-label" for="tpa-f-firstNameKana">メイ（カタカナ）</label>
+          <input class="tpa-input" id="tpa-f-firstNameKana" type="text" value="${escapeHtml(prof.firstNameKana)}" placeholder="ハナコ">
+        </div>
+      </div>
+
+      <div class="tpa-row">
+        <div class="tpa-col">
+          <label class="tpa-label" for="tpa-f-tel">電話番号</label>
+          <input class="tpa-input" id="tpa-f-tel" type="tel" value="${escapeHtml(prof.tel)}" placeholder="09012345678">
+        </div>
+        <div class="tpa-col">
+          <label class="tpa-label" for="tpa-f-postalCode">郵便番号</label>
+          <input class="tpa-input" id="tpa-f-postalCode" type="text" inputmode="numeric" value="${escapeHtml(prof.postalCode)}" placeholder="1500001">
         </div>
       </div>
 
       <div class="tpa-field">
-        <label class="tpa-label">メールアドレス</label>
-        <input class="tpa-input" id="f-email" type="email" value="${escapeHtml(prof.email)}" placeholder="example@email.com">
+        <label class="tpa-label" for="tpa-f-email">メールアドレス</label>
+        <input class="tpa-input" id="tpa-f-email" type="email" value="${escapeHtml(prof.email)}" placeholder="example@email.com">
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">都道府県</label>
-          <select class="tpa-select" id="f-prefecture">${prefOptions}</select>
+          <label class="tpa-label" for="tpa-f-prefecture">都道府県</label>
+          <select class="tpa-select" id="tpa-f-prefecture">${prefOptions}</select>
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">市区町村</label>
-          <input class="tpa-input" id="f-city" value="${escapeHtml(prof.city)}" placeholder="渋谷区神宮前">
-        </div>
-      </div>
-
-      <div class="tpa-row">
-        <div class="tpa-col">
-          <label class="tpa-label">番地</label>
-          <input class="tpa-input" id="f-address1" value="${escapeHtml(prof.address1)}" placeholder="1-2-3">
-        </div>
-        <div class="tpa-col">
-          <label class="tpa-label">建物名・部屋番号（任意）</label>
-          <input class="tpa-input" id="f-building" value="${escapeHtml(prof.building)}" placeholder="〇〇マンション101">
+          <label class="tpa-label" for="tpa-f-city">市区町村</label>
+          <input class="tpa-input" id="tpa-f-city" type="text" value="${escapeHtml(prof.city)}" placeholder="渋谷区神宮前">
         </div>
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">生年（西暦）</label>
-          <input class="tpa-input" id="f-birthYear" inputmode="numeric" value="${escapeHtml(prof.birthYear)}" placeholder="1995">
+          <label class="tpa-label" for="tpa-f-address1">番地</label>
+          <input class="tpa-input" id="tpa-f-address1" type="text" value="${escapeHtml(prof.address1)}" placeholder="1-2-3">
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">月</label>
-          <input class="tpa-input" id="f-birthMonth" inputmode="numeric" value="${escapeHtml(prof.birthMonth)}" placeholder="4">
-        </div>
-        <div class="tpa-col">
-          <label class="tpa-label">日</label>
-          <input class="tpa-input" id="f-birthDay" inputmode="numeric" value="${escapeHtml(prof.birthDay)}" placeholder="15">
+          <label class="tpa-label" for="tpa-f-building">建物名・部屋番号（任意）</label>
+          <input class="tpa-input" id="tpa-f-building" type="text" value="${escapeHtml(prof.building)}" placeholder="〇〇マンション101">
         </div>
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">性別（任意）</label>
-          <select class="tpa-select" id="f-gender">
+          <label class="tpa-label" for="tpa-f-birthYear">生年（西暦）</label>
+          <input class="tpa-input" id="tpa-f-birthYear" type="text" inputmode="numeric" value="${escapeHtml(prof.birthYear)}" placeholder="1995">
+        </div>
+        <div class="tpa-col">
+          <label class="tpa-label" for="tpa-f-birthMonth">月</label>
+          <input class="tpa-input" id="tpa-f-birthMonth" type="text" inputmode="numeric" value="${escapeHtml(prof.birthMonth)}" placeholder="4">
+        </div>
+        <div class="tpa-col">
+          <label class="tpa-label" for="tpa-f-birthDay">日</label>
+          <input class="tpa-input" id="tpa-f-birthDay" type="text" inputmode="numeric" value="${escapeHtml(prof.birthDay)}" placeholder="15">
+        </div>
+      </div>
+
+      <div class="tpa-row">
+        <div class="tpa-col">
+          <label class="tpa-label" for="tpa-f-gender">性別（任意）</label>
+          <select class="tpa-select" id="tpa-f-gender">
             <option value="" ${prof.gender === '' ? 'selected' : ''}>指定なし</option>
             <option value="female" ${prof.gender === 'female' ? 'selected' : ''}>女性</option>
             <option value="male" ${prof.gender === 'male' ? 'selected' : ''}>男性</option>
@@ -2134,19 +2196,19 @@
           </select>
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">FC会員番号等（任意）</label>
-          <input class="tpa-input" id="f-memberId" value="${escapeHtml(prof.memberId)}" placeholder="任意">
+          <label class="tpa-label" for="tpa-f-memberId">FC会員番号等（任意）</label>
+          <input class="tpa-input" id="tpa-f-memberId" type="text" value="${escapeHtml(prof.memberId)}" placeholder="任意">
         </div>
       </div>
 
       <div class="tpa-row">
         <div class="tpa-col">
-          <label class="tpa-label">姓（ローマ字・任意）</label>
-          <input class="tpa-input" id="f-lastNameRomaji" value="${escapeHtml(prof.lastNameRomaji)}" placeholder="YAMADA">
+          <label class="tpa-label" for="tpa-f-lastNameRomaji">姓（ローマ字・任意）</label>
+          <input class="tpa-input" id="tpa-f-lastNameRomaji" type="text" value="${escapeHtml(prof.lastNameRomaji)}" placeholder="YAMADA">
         </div>
         <div class="tpa-col">
-          <label class="tpa-label">名（ローマ字・任意）</label>
-          <input class="tpa-input" id="f-firstNameRomaji" value="${escapeHtml(prof.firstNameRomaji)}" placeholder="HANAKO">
+          <label class="tpa-label" for="tpa-f-firstNameRomaji">名（ローマ字・任意）</label>
+          <input class="tpa-input" id="tpa-f-firstNameRomaji" type="text" value="${escapeHtml(prof.firstNameRomaji)}" placeholder="HANAKO">
         </div>
       </div>
 
@@ -2169,21 +2231,21 @@
             <div style="font-weight:700;">ページ表示時に自動入力する</div>
             <div class="tpa-toggle-desc">ONにすると入力欄がある画面を開いたときに空欄へ自動入力します（同行者専用画面では誤入力防止のため確認表示します）</div>
           </div>
-          <input type="checkbox" id="s-autoFillOnLoad" ${store.settings.autoFillOnLoad ? 'checked' : ''} style="width:22px; height:22px;">
+          <input type="checkbox" class="tpa-checkbox" id="tpa-s-autoFillOnLoad" ${store.settings.autoFillOnLoad ? 'checked' : ''}>
         </div>
         <div class="tpa-toggle-row">
           <div>
             <div style="font-weight:700;">既に入力済みの欄も上書きする</div>
             <div class="tpa-toggle-desc">通常はOFF推奨（ぴあ会員の初期表示値を消さないため）</div>
           </div>
-          <input type="checkbox" id="s-overwriteExisting" ${store.settings.overwriteExisting ? 'checked' : ''} style="width:22px; height:22px;">
+          <input type="checkbox" class="tpa-checkbox" id="tpa-s-overwriteExisting" ${store.settings.overwriteExisting ? 'checked' : ''}>
         </div>
         <div class="tpa-toggle-row">
           <div>
             <div style="font-weight:700;">「全角」指定の住所を自動変換</div>
             <div class="tpa-toggle-desc">番地「1-2-3」を「１－２－３」へ自動調整</div>
           </div>
-          <input type="checkbox" id="s-autoFullWidthAddress" ${store.settings.autoFullWidthAddress ? 'checked' : ''} style="width:22px; height:22px;">
+          <input type="checkbox" class="tpa-checkbox" id="tpa-s-autoFullWidthAddress" ${store.settings.autoFullWidthAddress ? 'checked' : ''}>
         </div>
       </div>
 
@@ -2205,11 +2267,11 @@
   }
 
   function renderPanelBody() {
-    if (!shadowRoot) return;
-    const body = shadowRoot.getElementById('tpa-body');
+    if (!uiRoot) return;
+    const body = uiById('tpa-body');
     if (!body) return;
 
-    shadowRoot.querySelectorAll('.tpa-tab').forEach(tabEl => {
+    uiRoot.querySelectorAll('.tpa-tab').forEach(tabEl => {
       tabEl.classList.toggle('active', tabEl.dataset.tab === currentTab);
     });
 
@@ -2347,25 +2409,25 @@
       const el = body.querySelector(`#${id}`);
       return el ? el.value.trim() : '';
     };
-    prof.label = val('f-label') || prof.label || '本人';
-    prof.lastName = val('f-lastName');
-    prof.firstName = val('f-firstName');
-    prof.lastNameKana = val('f-lastNameKana');
-    prof.firstNameKana = val('f-firstNameKana');
-    prof.lastNameRomaji = val('f-lastNameRomaji');
-    prof.firstNameRomaji = val('f-firstNameRomaji');
-    prof.tel = val('f-tel');
-    prof.email = val('f-email');
-    prof.postalCode = val('f-postalCode');
-    prof.prefecture = val('f-prefecture');
-    prof.city = val('f-city');
-    prof.address1 = val('f-address1');
-    prof.building = val('f-building');
-    prof.birthYear = val('f-birthYear');
-    prof.birthMonth = val('f-birthMonth');
-    prof.birthDay = val('f-birthDay');
-    prof.gender = val('f-gender');
-    prof.memberId = val('f-memberId');
+    prof.label = val('tpa-f-label') || prof.label || '本人';
+    prof.lastName = val('tpa-f-lastName');
+    prof.firstName = val('tpa-f-firstName');
+    prof.lastNameKana = val('tpa-f-lastNameKana');
+    prof.firstNameKana = val('tpa-f-firstNameKana');
+    prof.lastNameRomaji = val('tpa-f-lastNameRomaji');
+    prof.firstNameRomaji = val('tpa-f-firstNameRomaji');
+    prof.tel = val('tpa-f-tel');
+    prof.email = val('tpa-f-email');
+    prof.postalCode = val('tpa-f-postalCode');
+    prof.prefecture = val('tpa-f-prefecture');
+    prof.city = val('tpa-f-city');
+    prof.address1 = val('tpa-f-address1');
+    prof.building = val('tpa-f-building');
+    prof.birthYear = val('tpa-f-birthYear');
+    prof.birthMonth = val('tpa-f-birthMonth');
+    prof.birthDay = val('tpa-f-birthDay');
+    prof.gender = val('tpa-f-gender');
+    prof.memberId = val('tpa-f-memberId');
 
     const customRows = Array.from(body.querySelectorAll('[data-custom-row]'));
     prof.customFields = customRows.map(row => {
@@ -2451,9 +2513,9 @@
         });
       }
     };
-    bindToggle('s-autoFillOnLoad', 'autoFillOnLoad');
-    bindToggle('s-overwriteExisting', 'overwriteExisting');
-    bindToggle('s-autoFullWidthAddress', 'autoFullWidthAddress');
+    bindToggle('tpa-s-autoFillOnLoad', 'autoFillOnLoad');
+    bindToggle('tpa-s-overwriteExisting', 'overwriteExisting');
+    bindToggle('tpa-s-autoFullWidthAddress', 'autoFullWidthAddress');
 
     // エクスポート・インポート
     const exportBtn = body.querySelector('#tpa-export-btn');
@@ -2528,28 +2590,27 @@
   function openPanel(tab) {
     if (tab) currentTab = tab;
     panelOpen = true;
-    if (!shadowRoot) return;
-    shadowRoot.getElementById('tpa-backdrop')?.classList.add('open');
-    shadowRoot.getElementById('tpa-panel')?.classList.add('open');
+    if (!uiRoot) return;
+    uiById('tpa-backdrop')?.classList.add('open');
+    uiById('tpa-panel')?.classList.add('open');
     renderPanelBody();
   }
 
   function closePanel() {
     panelOpen = false;
-    if (!shadowRoot) return;
-    shadowRoot.getElementById('tpa-backdrop')?.classList.remove('open');
-    shadowRoot.getElementById('tpa-panel')?.classList.remove('open');
+    if (!uiRoot) return;
+    uiById('tpa-backdrop')?.classList.remove('open');
+    uiById('tpa-panel')?.classList.remove('open');
   }
 
   function mountUI() {
-    if (document.getElementById('tpa-shadow-host') || !document.body) return;
-    hostEl = document.createElement('div');
-    hostEl.id = 'tpa-shadow-host';
-    shadowRoot = hostEl.attachShadow({ mode: 'open' });
+    if (document.getElementById('tpa-root') || !document.body) return;
+    uiRoot = document.createElement('div');
+    uiRoot.id = 'tpa-root';
 
     const site = getSiteProfile();
-    shadowRoot.innerHTML = `
-      <style>${buildStyles()}</style>
+    uiRoot.innerHTML = `
+      <style id="tpa-styles">${buildStyles()}</style>
       <button type="button" id="tpa-launcher" class="tpa-launcher" title="チケット入力補助を開く">
         <span>🎫</span>
         <span id="tpa-launcher-label">入力補助</span>
@@ -2576,10 +2637,19 @@
       <div id="tpa-toast" class="tpa-toast"></div>
     `;
 
-    document.body.appendChild(hostEl);
+    document.body.appendChild(uiRoot);
+
+    // サイト側のグローバルキーイベントが設定入力や文字削除へ干渉するのを防ぐ
+    const panelEl = uiById('tpa-panel');
+    if (panelEl) {
+      ['keydown', 'keyup', 'keypress', 'beforeinput', 'input'].forEach(evName => {
+        panelEl.addEventListener(evName, e => e.stopPropagation());
+      });
+    }
 
     // ランチャーのドラッグ移動＆タップ判定（Androidタッチ・PCマウス両対応）
-    const launcher = shadowRoot.getElementById('tpa-launcher');
+    const launcher = uiById('tpa-launcher');
+    if (!launcher) return;
     let dragStartY = 0;
     let dragStartBottom = 22;
     let isDragging = false;
@@ -2619,9 +2689,9 @@
     launcher.addEventListener('pointerup', onPointerUp);
     launcher.addEventListener('pointercancel', () => { isDragging = false; });
 
-    shadowRoot.getElementById('tpa-backdrop').addEventListener('click', closePanel);
-    shadowRoot.getElementById('tpa-close-btn').addEventListener('click', closePanel);
-    shadowRoot.getElementById('tpa-min-btn').addEventListener('click', () => {
+    uiById('tpa-backdrop')?.addEventListener('click', closePanel);
+    uiById('tpa-close-btn')?.addEventListener('click', closePanel);
+    uiById('tpa-min-btn')?.addEventListener('click', () => {
       store.settings.launcherMinimized = !store.settings.launcherMinimized;
       saveStore();
       updateLauncherBadge();
@@ -2629,7 +2699,7 @@
       showToast(store.settings.launcherMinimized ? 'ボタンを画面端に小さく畳みました' : 'ボタンを通常サイズに戻しました');
     });
 
-    shadowRoot.querySelectorAll('.tpa-tab').forEach(tabEl => {
+    uiRoot.querySelectorAll('.tpa-tab').forEach(tabEl => {
       tabEl.addEventListener('click', () => {
         currentTab = tabEl.dataset.tab;
         renderPanelBody();
@@ -2691,7 +2761,7 @@
   function startObserver() {
     if (!document.body || typeof MutationObserver === 'undefined') return;
     const observer = new MutationObserver(mutations => {
-      const relevant = mutations.some(m => !(hostEl && hostEl.contains(m.target)));
+      const relevant = mutations.some(m => !(uiRoot && uiRoot.contains(m.target)));
       if (!relevant) return;
       if (scanDebounceTimer) clearTimeout(scanDebounceTimer);
       scanDebounceTimer = setTimeout(() => {

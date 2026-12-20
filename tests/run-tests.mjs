@@ -699,4 +699,38 @@ await test('シナリオ6: 1行1項目の姓名・非表示タブ除外・都道
   assert.equal(hiddenInput.value, '');
 });
 
+// --- Scenario 7: 通常DOM上の自UI(#tpa-root)内の入力欄が誤って自動入力・カウントされないこと ---
+await test('シナリオ7: 通常DOM上の自UI(#tpa-root)内フォームは完全に除外される', async () => {
+  const { api, body, doc } = createTestEnvironment('ticket.pia.jp');
+
+  // スクリプト自身の設定画面と同じ構造が通常DOM上(#tpa-root内)に存在している状態を再現
+  const uiRoot = body.querySelector('#tpa-root') || body.appendChild(h('div', { id: 'tpa-root' }));
+  const settingsLastName = h('input', { type: 'text', id: 'tpa-f-lastName', class: 'tpa-input' });
+  const settingsEmail = h('input', { type: 'email', id: 'tpa-f-email', class: 'tpa-input' });
+  uiRoot.appendChild(h('div', { class: 'tpa-field' }, [
+    h('label', { class: 'tpa-label', for: 'tpa-f-lastName' }, '姓（漢字）'),
+    settingsLastName,
+  ]));
+  uiRoot.appendChild(h('div', { class: 'tpa-field' }, [
+    h('label', { class: 'tpa-label', for: 'tpa-f-email' }, 'メールアドレス'),
+    settingsEmail,
+  ]));
+
+  // 本来のページ側フォーム
+  const pageEmail = h('input', { type: 'email', name: 'user_mail' });
+  body.appendChild(h('form', {}, [
+    h('div', { class: 'form-row' }, [h('div', { class: 'form-label' }, 'メールアドレス'), pageEmail]),
+  ]));
+
+  const detected = api.scanPageFields(doc);
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].el, pageEmail);
+
+  const res = await api.executeFill({ fallbackProfile: mainProfile, rootDoc: doc });
+  assert.equal(res.filledCount, 1);
+  assert.equal(pageEmail.value, 'hanako@example.com');
+  assert.equal(settingsLastName.value, '');
+  assert.equal(settingsEmail.value, '');
+});
+
 console.log(`\n🎉 全 ${passed} 件のテストに合格しました！`);

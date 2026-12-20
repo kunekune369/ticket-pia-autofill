@@ -180,6 +180,13 @@ class FakeElement extends FakeNode {
     return key in this.attrs ? this.attrs[key] : null;
   }
   addEventListener() {}
+  click() {
+    this.clickedCount = (this.clickedCount || 0) + 1;
+    if (this.tagName === 'INPUT' && this.type === 'radio') {
+      this.checked = true;
+    }
+    this.eventsFired.push('click');
+  }
   dispatchEvent(ev) {
     this.eventsFired.push(ev.type);
     return true;
@@ -846,6 +853,82 @@ await test('シナリオ8: チケットぴあ本番会員登録(RegisterNormalAc
   assert.equal(news2.checked, false);
   assert.equal(terms.checked, false);
   assert.equal(res.filledCount, 12);
+});
+
+// --- Scenario 9: va.pia.jp（非会員特設受付フォーム）全17項目＋#zip_search自動クリック ---
+await test('シナリオ9: va.pia.jp 特設受付フォーム（全項目・全角番地・0埋め月日・照会PW・郵便番号検索自動クリック）', async () => {
+  const { api, body, doc } = createTestEnvironment('va.pia.jp');
+
+  const vaProfile = Object.assign({}, mainProfile, {
+    birthMonth: '4',
+    birthDay: '8',
+    gender: 'other',
+    inquiryPassword: 'PiaTest1234',
+  });
+
+  const lnm = h('input', { type: 'text', name: 'cstmr_lnm' });
+  const fnm = h('input', { type: 'text', name: 'cstmr_fnm' });
+  const lkn = h('input', { type: 'text', name: 'cstmr_lkn' });
+  const fkn = h('input', { type: 'text', name: 'cstmr_fkn' });
+  const sex1 = h('input', { type: 'radio', name: 'sex_typ', value: '1' });
+  const sex2 = h('input', { type: 'radio', name: 'sex_typ', value: '2' });
+  const sex8 = h('input', { type: 'radio', name: 'sex_typ', value: '8' });
+  const sex9 = h('input', { type: 'radio', name: 'sex_typ', value: '9' });
+  const by = h('input', { type: 'number', name: 'birth_yyyy' });
+  const bm = h('input', { type: 'text', name: 'birth_mm' });
+  const bd = h('input', { type: 'text', name: 'birth_dd' });
+  const t1 = h('input', { type: 'tel', name: 'telno1' });
+  const t2 = h('input', { type: 'tel', name: 'telno2' });
+  const t3 = h('input', { type: 'tel', name: 'telno3' });
+  const ml1 = h('input', { type: 'email', name: 'ml_addr' });
+  const ml2 = h('input', { type: 'email', name: 'ml_addr_cnfm' });
+  const z1 = h('input', { type: 'text', name: 'cmnt01' });
+  const z2 = h('input', { type: 'text', name: 'cmnt02' });
+  const zipBtn = h('button', { type: 'button', id: 'zip_search' }, '住所検索');
+  const addr = h('input', { type: 'text', name: 'cmnt14' });
+  const inqPw = h('input', { type: 'password', name: 'gnrl_cstmr_passwd' });
+  // 通常のログイン/会員パスワード欄（混在しても絶対に入力されないこと！）
+  const otherPw = h('input', { type: 'password', name: 'passwd' });
+
+  body.appendChild(h('form', {}, [
+    lnm, fnm, lkn, fkn,
+    sex1, sex2, sex8, sex9,
+    by, bm, bd,
+    t1, t2, t3,
+    ml1, ml2,
+    z1, z2, zipBtn, addr,
+    inqPw, otherPw,
+  ]));
+
+  const res = await api.executeFill({
+    fallbackProfile: vaProfile,
+    overwrite: false,
+    zipSearchDelayMs: 0,
+    rootDoc: doc,
+  });
+
+  assert.equal(lnm.value, '山田');
+  assert.equal(fnm.value, '花子');
+  assert.equal(lkn.value, 'ヤマダ');
+  assert.equal(fkn.value, 'ハナコ');
+  assert.equal(sex8.checked, true);
+  assert.equal(sex2.checked, false);
+  assert.equal(by.value, '1995');
+  assert.equal(bm.value, '04');
+  assert.equal(bd.value, '08');
+  assert.equal(t1.value, '090');
+  assert.equal(t2.value, '1234');
+  assert.equal(t3.value, '5678');
+  assert.equal(ml1.value, 'hanako@example.com');
+  assert.equal(ml2.value, 'hanako@example.com');
+  assert.equal(z1.value, '150');
+  assert.equal(z2.value, '0001');
+  assert.equal(addr.value, '１－２－３');
+  assert.equal(inqPw.value, 'PiaTest1234');
+  assert.equal(otherPw.value, ''); // 通常パスワード欄は絶対に入力されない！
+  assert.equal(res.triggeredZipSearch, true);
+  assert.equal(zipBtn.clickedCount, 1);
+  assert.equal(res.filledCount, 17);
 });
 
 console.log(`\n🎉 全 ${passed} 件のテストに合格しました！`);

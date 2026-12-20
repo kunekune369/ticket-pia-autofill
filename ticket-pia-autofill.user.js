@@ -2,7 +2,7 @@
 // @name         チケットぴあ 入力補助ツール（汎用プロフィール入力）
 // @namespace    https://github.com/kunekune369/ticket-pia-autofill
 // @homepageURL  https://github.com/kunekune369/ticket-pia-autofill
-// @version      1.0.3
+// @version      1.0.4
 // @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。Android Firefox / Windows対応。
 // @author       kunekune369
 // @match        https://*.pia.jp/*
@@ -47,9 +47,26 @@
       preferNoHyphenTel: true,
       preferNoHyphenPostal: true,
       preferFullWidthKana: true,
-      // サイト固有の属性やセレクタで明示指定したい場合はここに追加
-      // 例: { selector: 'input[name="custom_sei"]', fieldType: 'lastName' }
-      extraRules: [],
+      zipSearchSelectors: ['#zip_search'],
+      // チケットぴあ本番フォーム（va.pia.jp 特設・非会員受付等）の明示ルール
+      extraRules: [
+        { selector: 'input[name="cstmr_lnm"]', fieldType: 'lastName' },
+        { selector: 'input[name="cstmr_fnm"]', fieldType: 'firstName' },
+        { selector: 'input[name="cstmr_lkn"]', fieldType: 'lastNameKana' },
+        { selector: 'input[name="cstmr_fkn"]', fieldType: 'firstNameKana' },
+        { selector: 'input[name="sex_typ"], select[name="sex_typ"]', fieldType: 'gender' },
+        { selector: 'input[name="birth_yyyy"], select[name="birth_yyyy"]', fieldType: 'birthYear' },
+        { selector: 'input[name="birth_mm"], select[name="birth_mm"]', fieldType: 'birthMonth' },
+        { selector: 'input[name="birth_dd"], select[name="birth_dd"]', fieldType: 'birthDay' },
+        { selector: 'input[name="telno1"]', fieldType: 'telPart1' },
+        { selector: 'input[name="telno2"]', fieldType: 'telPart2' },
+        { selector: 'input[name="telno3"]', fieldType: 'telPart3' },
+        { selector: 'input[name="ml_addr"], input[name="ml_addr_cnfm"]', fieldType: 'email' },
+        { selector: 'input[name="cmnt01"]', fieldType: 'postalPart1' },
+        { selector: 'input[name="cmnt02"]', fieldType: 'postalPart2' },
+        { selector: 'input[name="cmnt14"]', fieldType: 'address1', forceFullWidth: true },
+        { selector: 'input[name="gnrl_cstmr_passwd"]', fieldType: 'inquiryPassword', allowPasswordInput: true },
+      ],
     },
     {
       id: 'eplus',
@@ -115,8 +132,9 @@
       birthYear: '',
       birthMonth: '',
       birthDay: '',
-      gender: '', // 'male' | 'female' | 'other' | ''
+      gender: '', // 'male' | 'female' | 'other' | 'no_answer' | ''
       memberId: '',
+      inquiryPassword: '', // va.pia.jp 等の非会員特設受付で使う申込状況照会用パスワード（任意）
       customFields: [], // [{ key: '緊急連絡先', value: '...' }]
     };
   }
@@ -132,6 +150,7 @@
         overwriteExisting: false,    // すでに入力済みの欄を上書きしない
         highlightFilled: true,       // 入力した欄を緑枠で強調
         autoFullWidthAddress: true,  // 「全角」指定がある住所欄を自動で全角変換
+        autoClickZipSearch: true,    // 郵便番号入力後に住所自動検索ボタン(#zip_search)を押す
         launcherMinimized: false,    // フローティングボタンを小さく畳むか
         launcherBottomPx: 22,        // ボタンの縦位置（ドラッグで変更可）
       },
@@ -707,10 +726,25 @@
   // セキュリティ・誤爆防止のための除外判定
   const EXCLUDE_REGEX = /password|passwd|pwd|パスワード|暗証番号|カード番号|クレジットカード|credit.?card|card.?no|card.?num|cvv|cvc|csc|セキュリティコード|security.?code|有効期限|expir|3d.?secure|captcha|recaptcha|turnstile|画像認証|認証コード|確認コード|ワンタイム|otp|totp|検索|search|keyword|キーワード|フリーワード|公演名|アーティスト名|イベント名|枚数|quantity|coupon|クーポン|プロモ|promo|シリアル|serial/i;
 
-  function isExcludedControl(el, meta) {
+  function findExtraRuleMatch(el, siteProfile) {
+    if (!siteProfile || !Array.isArray(siteProfile.extraRules)) return null;
+    for (const rule of siteProfile.extraRules) {
+      if (rule.selector && el.matches && el.matches(rule.selector)) {
+        return rule;
+      }
+    }
+    return null;
+  }
+
+  function isExcludedControl(el, meta, siteProfile) {
     const tag = el.tagName;
     const type = (el.type || '').toLowerCase();
-    // checkbox（利用規約同意・メルマガ等）は安全のため自動入力対象外
+    // サイト別ルールで明示許可された照会用パスワード（例: va.pia.jp の gnrl_cstmr_passwd）は除外しない
+    const extraRule = findExtraRuleMatch(el, siteProfile);
+    if (extraRule && extraRule.allowPasswordInput) {
+      return false;
+    }
+    // checkbox（利用規約同意・メルマガ等）や通常のログインパスワードは安全のため自動入力対象外
     if (tag === 'INPUT' && ['hidden', 'password', 'file', 'submit', 'button', 'image', 'reset', 'search', 'checkbox'].includes(type)) {
       return true;
     }
@@ -790,13 +824,16 @@
   }
 
   function classifySingleControl(el, meta, groupSiblings, siteProfile) {
+    const hintSig = `${meta.placeholder} ${meta.ownLabel} ${meta.groupLabel} ${meta.groupNote}`;
     // 0. サイト別カスタムルール
-    if (siteProfile && Array.isArray(siteProfile.extraRules)) {
-      for (const rule of siteProfile.extraRules) {
-        if (rule.selector && el.matches && el.matches(rule.selector)) {
-          return { fieldType: rule.fieldType, confidence: 100 };
-        }
-      }
+    const extraRule = findExtraRuleMatch(el, siteProfile);
+    if (extraRule) {
+      return {
+        fieldType: extraRule.fieldType,
+        forceFullWidth: Boolean(extraRule.forceFullWidth),
+        confidence: 100,
+        hintSig,
+      };
     }
 
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase().trim();
@@ -805,7 +842,6 @@
     const ownSig = `${meta.name} ${meta.id} ${semCls} ${meta.placeholder} ${meta.ownLabel}`;
     const groupSig = `${meta.groupLabel}`;
     const allSig = `${ownSig} ${groupSig}`;
-    const hintSig = `${meta.placeholder} ${meta.ownLabel} ${meta.groupLabel} ${meta.groupNote}`;
 
     // ラジオボタンは「性別」のみを対象とし、メール配信設定等の別項目へ誤爆させない
     if (el.tagName === 'INPUT' && type === 'radio') {
@@ -834,7 +870,7 @@
     const sibIndex = textSiblings.indexOf(el);
     const sibCount = textSiblings.length;
 
-    const isKana = /カナ|かな|ﾌﾘｶﾞﾅ|フリガナ|ふりがな|ﾖﾐｶﾞﾅ|ヨミガナ|よみがな|kana|furigana|ruby|yomi|lastkn|firstkn|fastkn|(?:^|[\s(（・/])(?:セイ|メイ)(?:$|[\s)）])/i.test(allSig);
+    const isKana = /カナ|かな|ﾌﾘｶﾞﾅ|フリガナ|ふりがな|ﾖﾐｶﾞﾅ|ヨミガナ|よみがな|kana|furigana|ruby|yomi|lastkn|firstkn|fastkn|(?:^|[_-])(?:lkn|fkn)\b|(?:^|[\s(（・/])(?:セイ|メイ)(?:$|[\s)）])/i.test(allSig);
     const isRomaji = /ローマ字|ﾛｰﾏ字|英字|アルファベット|romaji|roman|alphabet|english.?name/i.test(allSig);
 
     // 1. 都道府県セレクトはラベル無しでも選択肢から確実判定
@@ -864,7 +900,7 @@
     }
 
     // 3. メールアドレス
-    if (type === 'email' || /メール|ﾒｰﾙ|e-?mail|mail.?addr|mail_?confirm|mail\d*$/i.test(allSig)) {
+    if (type === 'email' || /メール|ﾒｰﾙ|e-?mail|mail.?addr|ml.?addr|mail_?confirm|mail_?cnfm|mail\d*$/i.test(allSig)) {
       // @ で2分割されたメール欄を検知
       if (sibCount === 2 && /[@＠]/.test(meta.groupNote || '')) {
         return { fieldType: sibIndex === 0 ? 'emailLocal' : 'emailDomain', confidence: 92, hintSig };
@@ -943,8 +979,8 @@
 
     // 9. フリガナ（漢字の氏名より先に必ず判定！）
     if (isKana) {
-      const kanaLastRe = /(姓|セイ|せい|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last(?:_?name|kn|kana)?|lname|kana[_-]?1|ヤマダ|やまだ|スズキ|サトウ)/i;
-      const kanaFirstRe = /(メイ|めい|\bmei\b|[_-]mei|mei[_-]|given|first(?:_?name|kn|kana)?|fastkn|fname|kana[_-]?2|タロウ|ハナコ|たろう|はなこ)/i;
+      const kanaLastRe = /(姓|セイ|せい|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last(?:_?name|kn|kana)?|lname|(?:^|[_-])lkn\b|kana[_-]?1|ヤマダ|やまだ|スズキ|サトウ)/i;
+      const kanaFirstRe = /(メイ|めい|\bmei\b|[_-]mei|mei[_-]|given|first(?:_?name|kn|kana)?|fastkn|fname|(?:^|[_-])fkn\b|kana[_-]?2|タロウ|ハナコ|たろう|はなこ)/i;
       const kanaFirstKanjiRe = /(?:^|[\s(（・/])名(?:$|[\s)）])/;
       const ownLast = kanaLastRe.test(ownSig);
       const ownFirst = kanaFirstRe.test(ownSig) || kanaFirstKanjiRe.test(ownSig);
@@ -995,11 +1031,11 @@
     // 11. 氏名（漢字）
     const isNonPersonName = /会社名|法人名|団体名|学校名|建物名|マンション名|都道府県名|市区町村名|ユーザー名|ユーザ名|ログイン名|ニックネーム|ハンドル|推し|お目当て|好き|応援|出演|メンバー名|チーム名|グループ名|曲名|作品名|店舗名|最寄|駅名|備考|メッセージ|感想|要望|自由記述/i.test(allSig);
     const hasNameTrigger =
-      /氏名|お名前|名前|ご氏名|申込者名|購入者名|来場者名|同行者名|受取人|宛名|姓|苗字|名字|surname|family.?n(?:a)?m|given.?n(?:a)?m|last.?n(?:a)?m|first.?n(?:a)?m|fast.?n(?:a)?m|full.?name|\b(?:sei|mei|kanji|name)\b|(?:^|[_-])(sei|mei|name)([_-]|\d|$)/i.test(allSig) ||
+      /氏名|お名前|名前|ご氏名|申込者名|購入者名|来場者名|同行者名|受取人|宛名|姓|苗字|名字|surname|family.?n(?:a)?m|given.?n(?:a)?m|last.?n(?:a)?m|first.?n(?:a)?m|fast.?n(?:a)?m|full.?name|\b(?:sei|mei|kanji|name)\b|(?:^|[_-])(sei|mei|name|lnm|fnm)([_-]|\d|$)/i.test(allSig) ||
       /(?:^|[\s(（・/])名(?:$|[\s)）])/.test(allSig);
     if (!isNonPersonName && hasNameTrigger) {
-      const nameLastRe = /(姓|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last.?n(?:a)?m|lname|name[_-]?1|kanji[_-]?1|山田|鈴木|佐藤|田中)/i;
-      const nameFirstRe = /(\bmei\b|[_-]mei|mei[_-]|given|first.?n(?:a)?m|fast.?n(?:a)?m|fname|name[_-]?2|kanji[_-]?2|太郎|花子)/i;
+      const nameLastRe = /(姓|苗字|名字|\bsei\b|[_-]sei|sei[_-]|surname|family|last.?n(?:a)?m|lname|(?:^|[_-])lnm\b|name[_-]?1|kanji[_-]?1|山田|鈴木|佐藤|田中)/i;
+      const nameFirstRe = /(\bmei\b|[_-]mei|mei[_-]|given|first.?n(?:a)?m|fast.?n(?:a)?m|fname|(?:^|[_-])fnm\b|name[_-]?2|kanji[_-]?2|太郎|花子)/i;
       const nameFirstKanjiRe = /(?:^|[\s(（・/])名(?:$|[\s)）])/;
       const ownLast = nameLastRe.test(ownSig);
       const ownFirst = nameFirstRe.test(ownSig) || nameFirstKanjiRe.test(ownSig);
@@ -1089,7 +1125,7 @@
 
     for (const el of rawControls) {
       const meta = metaMap.get(el);
-      if (isExcludedControl(el, meta)) continue;
+      if (isExcludedControl(el, meta, siteProfile)) continue;
 
       // ラジオボタンは同名グループを1項目に集約
       if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'radio') {
@@ -1107,6 +1143,7 @@
         el,
         meta,
         fieldType: match.fieldType,
+        forceFullWidth: Boolean(match.forceFullWidth),
         customKey: match.customKey || null,
         hintSig: match.hintSig || '',
         confidence: match.confidence,
@@ -1194,7 +1231,7 @@
       case 'city':
         return formatAddressText(profile.city, hintSig);
       case 'address1':
-        return formatAddressText(profile.address1, hintSig);
+        return formatAddressText(profile.address1, item.forceFullWidth ? `${hintSig} 全角` : hintSig);
       case 'building':
         return formatAddressText(profile.building, hintSig);
       case 'fullAddress': {
@@ -1205,10 +1242,14 @@
       }
       case 'birthYear':
         return digitsOnly(profile.birthYear);
-      case 'birthMonth':
-        return digitsOnly(profile.birthMonth);
-      case 'birthDay':
-        return digitsOnly(profile.birthDay);
+      case 'birthMonth': {
+        const m = digitsOnly(profile.birthMonth);
+        return m ? m.padStart(2, '0') : '';
+      }
+      case 'birthDay': {
+        const d = digitsOnly(profile.birthDay);
+        return d ? d.padStart(2, '0') : '';
+      }
       case 'birthDate': {
         const y = digitsOnly(profile.birthYear);
         const m = digitsOnly(profile.birthMonth).padStart(2, '0');
@@ -1229,6 +1270,8 @@
         return profile.gender;
       case 'memberId':
         return profile.memberId.trim();
+      case 'inquiryPassword':
+        return String(profile.inquiryPassword || '').trim();
       default: {
         if (fieldType.startsWith('custom:')) {
           const kw = fieldType.slice(7);
@@ -1269,10 +1312,14 @@
     // 性別セレクト
     if (fieldType === 'gender') {
       const genderRegex =
-        normTarget === 'male' ? /^男|男性|male/i :
-        normTarget === 'female' ? /^女|女性|female/i :
-        /その他|回答しない|other/i;
-      const hit = options.find(o => genderRegex.test(cleanText(o.textContent)) || genderRegex.test(cleanText(o.value)));
+        normTarget === 'male' ? /^男|男性|\bmale\b|^1$/i :
+        normTarget === 'female' ? /^女|女性|\bfemale\b|^2$/i :
+        normTarget === 'no_answer' ? /回答しない|無回答|答えない|^9$/i :
+        /その他|\bother\b|^8$|^3$/i;
+      let hit = options.find(o => genderRegex.test(cleanText(o.textContent)) || genderRegex.test(cleanText(o.value)));
+      if (!hit && (normTarget === 'other' || normTarget === 'no_answer')) {
+        hit = options.find(o => /その他|回答しない|other|^8$|^9$|^3$/i.test(cleanText(o.textContent) + ' ' + cleanText(o.value)));
+      }
       if (hit) {
         setNativeInputValue(selectEl, hit.value);
         return true;
@@ -1326,20 +1373,24 @@
     const genderRegex =
       genderValue === 'male' ? /男|\bmale\b|^m$|^1$/i :
       genderValue === 'female' ? /女|\bfemale\b|^f$|^2$/i :
-      /その他|回答しない|\bother\b|^3$|^9$/i;
+      genderValue === 'no_answer' ? /回答しない|無回答|答えない|^9$/i :
+      /その他|\bother\b|^8$|^3$/i;
 
     const alreadyChecked = radios.some(r => r.checked);
     if (alreadyChecked && !overwrite) {
       return null;
     }
 
-    const hit = radios.find(r => {
+    let hit = radios.find(r => {
       const lbl = getOwnLabelText(r);
       const val = r.getAttribute('value') || '';
       if (genderValue === 'male' && /女|female/i.test(lbl + ' ' + val)) return false;
       if (genderValue === 'female' && /男|\bmale\b/i.test(lbl + ' ' + val)) return false;
       return genderRegex.test(lbl) || genderRegex.test(val);
     });
+    if (!hit && (genderValue === 'other' || genderValue === 'no_answer')) {
+      hit = radios.find(r => /その他|回答しない|\bother\b|^8$|^9$|^3$/i.test(getOwnLabelText(r) + ' ' + (r.getAttribute('value') || '')));
+    }
 
     if (hit) {
       const wasChecked = hit.checked;
@@ -1429,6 +1480,7 @@
       overwrite = store.settings.overwriteExisting,
       skipLoginForm = true,
       staggered = false,
+      zipSearchDelayMs = 300,
       rootDoc = document,
     } = options || {};
 
@@ -1437,6 +1489,7 @@
     let filledCount = 0;
     let skippedExistingCount = 0;
     let skippedLoginCount = 0;
+    let filledPostal = false;
     const filledRoles = new Set();
 
     for (const item of fields) {
@@ -1466,6 +1519,31 @@
       if (applied) {
         filledCount++;
         filledRoles.add(item.roleLabel);
+        if (['postalCode', 'postalPart1', 'postalPart2'].includes(item.fieldType)) {
+          filledPostal = true;
+        }
+      }
+    }
+
+    // 郵便番号を入力した直後、サイト側に住所自動検索ボタン(#zip_search等)があれば自動クリック
+    let triggeredZipSearch = false;
+    if (filledPostal && store.settings.autoClickZipSearch) {
+      const zipSelectors = (siteProfile && Array.isArray(siteProfile.zipSearchSelectors) && siteProfile.zipSearchSelectors.length > 0)
+        ? siteProfile.zipSearchSelectors
+        : ['#zip_search'];
+      for (const sel of zipSelectors) {
+        const zipBtn = rootDoc.querySelector(sel);
+        if (zipBtn && !zipBtn.disabled && typeof zipBtn.click === 'function') {
+          triggeredZipSearch = true;
+          if (zipSearchDelayMs > 0) {
+            setTimeout(() => {
+              try { zipBtn.click(); } catch (_) { /* ignore */ }
+            }, zipSearchDelayMs);
+          } else {
+            try { zipBtn.click(); } catch (_) { /* ignore */ }
+          }
+          break;
+        }
       }
     }
 
@@ -1474,6 +1552,7 @@
       filledCount,
       skippedExistingCount,
       skippedLoginCount,
+      triggeredZipSearch,
       filledRoles: Array.from(filledRoles),
     };
   }
@@ -2377,12 +2456,19 @@
             <option value="female" ${prof.gender === 'female' ? 'selected' : ''}>女性</option>
             <option value="male" ${prof.gender === 'male' ? 'selected' : ''}>男性</option>
             <option value="other" ${prof.gender === 'other' ? 'selected' : ''}>その他</option>
+            <option value="no_answer" ${prof.gender === 'no_answer' ? 'selected' : ''}>回答しない</option>
           </select>
         </div>
         <div class="tpa-col">
           <label class="tpa-label" for="tpa-f-memberId">FC会員番号等（任意）</label>
           <input class="tpa-input" id="tpa-f-memberId" type="text" value="${escapeHtml(prof.memberId)}" placeholder="任意">
         </div>
+      </div>
+
+      <div class="tpa-field">
+        <label class="tpa-label" for="tpa-f-inquiryPassword">申込状況照会用パスワード（va.pia.jp特設受付用・任意）</label>
+        <input class="tpa-input" id="tpa-f-inquiryPassword" type="password" autocomplete="off" value="${escapeHtml(prof.inquiryPassword || '')}" placeholder="半角英数字6〜16文字（空欄でも可）">
+        <div class="tpa-muted" style="margin-top:3px;">※非会員特設受付の当落確認用パスワードのみ対象（通常のぴあログインパスワード欄には入力されません）</div>
       </div>
 
       <div class="tpa-row">
@@ -2430,6 +2516,13 @@
             <div class="tpa-toggle-desc">番地「1-2-3」を「１－２－３」へ自動調整</div>
           </div>
           <button type="button" role="switch" aria-checked="${store.settings.autoFullWidthAddress ? 'true' : 'false'}" class="tpa-switch ${store.settings.autoFullWidthAddress ? 'on' : ''}" id="tpa-s-autoFullWidthAddress">${store.settings.autoFullWidthAddress ? 'ON' : 'OFF'}</button>
+        </div>
+        <div class="tpa-toggle-row">
+          <div class="tpa-toggle-text">
+            <div class="tpa-toggle-title">郵便番号の自動検索ボタンを押す</div>
+            <div class="tpa-toggle-desc">特設受付(va.pia.jp等)で郵便番号入力後に住所自動補完ボタンを自動で押します</div>
+          </div>
+          <button type="button" role="switch" aria-checked="${store.settings.autoClickZipSearch ? 'true' : 'false'}" class="tpa-switch ${store.settings.autoClickZipSearch ? 'on' : ''}" id="tpa-s-autoClickZipSearch">${store.settings.autoClickZipSearch ? 'ON' : 'OFF'}</button>
         </div>
       </div>
 
@@ -2612,6 +2705,7 @@
     prof.birthDay = val('tpa-f-birthDay');
     prof.gender = val('tpa-f-gender');
     prof.memberId = val('tpa-f-memberId');
+    prof.inquiryPassword = val('tpa-f-inquiryPassword');
 
     const customRows = Array.from(body.querySelectorAll('[data-custom-row]'));
     prof.customFields = customRows.map(row => {
@@ -2665,6 +2759,14 @@
     if (saveBtn) {
       saveBtn.addEventListener('click', () => {
         readSettingsFormIntoProfile(body, prof);
+        // セイ・メイにひらがな/半角カナがあれば自動で全角カタカナへ整形
+        if (prof.lastNameKana) prof.lastNameKana = toFullWidthKatakana(prof.lastNameKana);
+        if (prof.firstNameKana) prof.firstNameKana = toFullWidthKatakana(prof.firstNameKana);
+        // 申込状況照会用パスワードが入力されている場合のみ形式チェック（半角英数字6〜16文字）
+        if (prof.inquiryPassword && !/^[A-Za-z0-9]{6,16}$/.test(prof.inquiryPassword)) {
+          showToast('⚠ 申込状況照会用パスワードは半角英数字6〜16文字で入力してください', 4200);
+          return;
+        }
         store.activeProfileId = prof.id;
         saveStore();
         renderPanelBody();
@@ -2704,6 +2806,7 @@
     bindToggle('tpa-s-autoFillOnLoad', 'autoFillOnLoad');
     bindToggle('tpa-s-overwriteExisting', 'overwriteExisting');
     bindToggle('tpa-s-autoFullWidthAddress', 'autoFullWidthAddress');
+    bindToggle('tpa-s-autoClickZipSearch', 'autoClickZipSearch');
 
     // エクスポート・インポート
     const exportBtn = body.querySelector('#tpa-export-btn');

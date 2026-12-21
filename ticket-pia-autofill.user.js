@@ -2,8 +2,8 @@
 // @name         チケットぴあ 入力補助ツール（汎用プロフィール入力）
 // @namespace    https://github.com/kunekune369/ticket-pia-autofill
 // @homepageURL  https://github.com/kunekune369/ticket-pia-autofill
-// @version      1.0.4
-// @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。Android Firefox / Windows対応。
+// @version      1.1.0
+// @description  チケットぴあ等の購入・申込フォームで、事前に保存した氏名・カナ・電話番号・メールアドレス・住所・同行者情報などをワンタップ（または自動）で入力補助します。申込控えの保存・Google Keep/LINE共有・Googleカレンダー登録にも対応。Android Firefox / Windows対応。
 // @author       kunekune369
 // @match        https://*.pia.jp/*
 // @match        http://*.pia.jp/*
@@ -13,6 +13,7 @@
 // @downloadURL  https://raw.githubusercontent.com/kunekune369/ticket-pia-autofill/main/ticket-pia-autofill.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
 // ==/UserScript==
@@ -139,12 +140,28 @@
     };
   }
 
+  function createEmptyMemo(partial) {
+    const base = {
+      id: 'memo_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      title: '',
+      receiptNo: '',
+      resultDate: '',      // YYYY-MM-DD
+      resultTime: '',      // HH:MM
+      paymentDeadline: '', // YYYY-MM-DD
+      inquiryUrl: '',
+      note: '',
+      createdAt: new Date().toISOString(),
+    };
+    return Object.assign(base, partial || {});
+  }
+
   function createDefaultStore() {
     const mainProfile = createEmptyProfile('main', '本人');
     return {
       version: 1,
       activeProfileId: mainProfile.id,
       profiles: [mainProfile],
+      memos: [],
       settings: {
         autoFillOnLoad: false,       // ページ表示時の自動入力（初期値OFFで安全重視）
         overwriteExisting: false,    // すでに入力済みの欄を上書きしない
@@ -212,11 +229,29 @@
         ))
       : def.profiles;
 
+    const memos = Array.isArray(raw.memos)
+      ? raw.memos.filter(m => m && typeof m === 'object').map((m, idx) => createEmptyMemo(Object.assign(
+          { id: 'memo_' + idx },
+          m,
+          {
+            title: String(m.title || ''),
+            receiptNo: String(m.receiptNo || ''),
+            resultDate: String(m.resultDate || ''),
+            resultTime: String(m.resultTime || ''),
+            paymentDeadline: String(m.paymentDeadline || ''),
+            inquiryUrl: String(m.inquiryUrl || ''),
+            note: String(m.note || ''),
+            createdAt: String(m.createdAt || new Date().toISOString()),
+          }
+        )))
+      : [];
+
     const activeExists = profiles.some(p => p.id === raw.activeProfileId);
     return {
       version: 1,
       activeProfileId: activeExists ? raw.activeProfileId : profiles[0].id,
       profiles,
+      memos,
       settings: Object.assign({}, def.settings, raw.settings || {}),
     };
   }
@@ -1558,14 +1593,267 @@
   }
 
   // =========================================================================
+  // 5.5 申込控え・共有テキスト・GoogleカレンダーURL生成・ページ自動読取
+  // =========================================================================
+  function formatMemoShareText(memo) {
+    if (!memo) return '';
+    const lines = ['🎫 チケット申込控え'];
+    if (memo.title) lines.push(`公演名: ${memo.title}`);
+    if (memo.receiptNo) lines.push(`受付番号: ${memo.receiptNo}`);
+    if (memo.resultDate) {
+      const dt = memo.resultDate.replace(/-/g, '/') + (memo.resultTime ? ` ${memo.resultTime}` : '');
+      lines.push(`当落発表: ${dt}`);
+    }
+    if (memo.paymentDeadline) {
+      lines.push(`入金期限: ${memo.paymentDeadline.replace(/-/g, '/')}`);
+    }
+    if (memo.note) lines.push(`メモ: ${memo.note}`);
+    if (memo.inquiryUrl) lines.push(`URL: ${memo.inquiryUrl}`);
+    return lines.join('\n');
+  }
+
+  function formatUtcCompact(dateObj) {
+    const pad = n => String(n).padStart(2, '0');
+    return (
+      dateObj.getUTCFullYear() +
+      pad(dateObj.getUTCMonth() + 1) +
+      pad(dateObj.getUTCDate()) +
+      'T' +
+      pad(dateObj.getUTCHours()) +
+      pad(dateObj.getUTCMinutes()) +
+      '00Z'
+    );
+  }
+
+  function formatAllDayRange(ymd) {
+    const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const y = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10);
+    const d = parseInt(m[3], 10);
+    const start = new Date(Date.UTC(y, mo - 1, d));
+    const end = new Date(Date.UTC(y, mo - 1, d + 1));
+    const fmt = dt =>
+      String(dt.getUTCFullYear()) +
+      String(dt.getUTCMonth() + 1).padStart(2, '0') +
+      String(dt.getUTCDate()).padStart(2, '0');
+    return `${fmt(start)}/${fmt(end)}`;
+  }
+
+  function buildGoogleCalendarUrl(memo, kind) {
+    const mode = kind === 'payment' ? 'payment' : 'result';
+    const baseTitle = (memo && memo.title ? memo.title.trim() : '') || 'チケット申込';
+    const eventTitle = mode === 'payment' ? `💰 入金期限：${baseTitle}` : `🎫 当落発表：${baseTitle}`;
+    const details = formatMemoShareText(memo);
+
+    let datesParam = '';
+    if (mode === 'payment' && memo && memo.paymentDeadline) {
+      datesParam = formatAllDayRange(memo.paymentDeadline);
+    } else if (mode === 'result' && memo && memo.resultDate) {
+      const dm = String(memo.resultDate).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const tm = String(memo.resultTime || '').match(/^(\d{1,2}):(\d{2})$/);
+      if (dm && tm) {
+        // JST(UTC+9) を正確な UTC へ変換（どの端末・アプリでも時刻ズレなし）
+        const startMs = Date.UTC(
+          parseInt(dm[1], 10),
+          parseInt(dm[2], 10) - 1,
+          parseInt(dm[3], 10),
+          parseInt(tm[1], 10),
+          parseInt(tm[2], 10)
+        ) - 9 * 60 * 60 * 1000;
+        const endMs = startMs + 30 * 60 * 1000;
+        datesParam = `${formatUtcCompact(new Date(startMs))}/${formatUtcCompact(new Date(endMs))}`;
+      } else if (dm) {
+        datesParam = formatAllDayRange(memo.resultDate);
+      }
+    }
+
+    const params = new URLSearchParams();
+    params.set('action', 'TEMPLATE');
+    params.set('text', eventTitle);
+    if (datesParam) params.set('dates', datesParam);
+    params.set('details', details);
+    params.set('ctz', 'Asia/Tokyo');
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function buildLineShareUrl(memo) {
+    return `https://line.me/R/share?text=${encodeURIComponent(formatMemoShareText(memo))}`;
+  }
+
+  function parseJapaneseDateFromSnippet(text, referenceNow) {
+    const normalized = toHalfWidthAscii(text || '');
+    const now = referenceNow instanceof Date ? referenceNow : new Date();
+    // YYYY年M月D日 / YYYY/M/D / YYYY-M-D (+ 任意時刻 HH:MM)
+    let m = normalized.match(/(20\d{2})\s*[年/\-.]\s*(\d{1,2})\s*[月/\-.]\s*(\d{1,2})\s*日?(?:[^0-9]{0,12}?(\d{1,2})\s*[:：時]\s*(\d{2}))?/);
+    let y, mo, d, hh = '', mm = '';
+    if (m) {
+      y = parseInt(m[1], 10);
+      mo = parseInt(m[2], 10);
+      d = parseInt(m[3], 10);
+      if (m[4] !== undefined && m[5] !== undefined) {
+        hh = String(parseInt(m[4], 10)).padStart(2, '0');
+        mm = String(parseInt(m[5], 10)).padStart(2, '0');
+      }
+    } else {
+      // 年省略: M月D日 (+ 時刻)
+      m = normalized.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:[^0-9]{0,12}?(\d{1,2})\s*[:：時]\s*(\d{2}))?/);
+      if (!m) return null;
+      mo = parseInt(m[1], 10);
+      d = parseInt(m[2], 10);
+      y = now.getFullYear();
+      if (mo < now.getMonth() + 1 - 2) {
+        y += 1;
+      }
+      if (m[3] !== undefined && m[4] !== undefined) {
+        hh = String(parseInt(m[3], 10)).padStart(2, '0');
+        mm = String(parseInt(m[4], 10)).padStart(2, '0');
+      }
+    }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const date = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const time = hh && mm ? `${hh}:${mm}` : '';
+    return { date, time };
+  }
+
+  function extractApplicationMemoFromPage(rootDoc, referenceNow) {
+    const doc = rootDoc || document;
+    const result = {
+      title: '',
+      receiptNo: '',
+      resultDate: '',
+      resultTime: '',
+      paymentDeadline: '',
+      inquiryUrl: (window.location && window.location.href) || '',
+    };
+
+    // 自UI(#tpa-root)を除いたページ本文を取得
+    let pageText = '';
+    if (doc.body) {
+      const clone = doc.body.cloneNode(true);
+      const ownUi = clone.querySelector('#tpa-root');
+      if (ownUi) ownUi.remove();
+      clone.querySelectorAll('script, style, noscript').forEach(n => n.remove());
+      pageText = String(clone.textContent || '').replace(/[ \t]+/g, ' ');
+    }
+
+    // 1. 公演名候補
+    const titleLabelMatch = pageText.match(/(?:公演名|イベント名|受付公演|タイトル)\s*[:：]?\s*([^\n\r]{2,70})/);
+    if (titleLabelMatch) {
+      result.title = cleanText(titleLabelMatch[1]);
+    }
+    if (!result.title) {
+      const headingEl = doc.querySelector('h1, .event-title, .performance-name, .performanceTitle, h2');
+      if (headingEl && !(uiRoot && uiRoot.contains(headingEl))) {
+        const ht = cleanText(headingEl.textContent);
+        if (ht && ht.length <= 80 && !/チケットぴあ|申込完了|受付完了|確認/.test(ht)) {
+          result.title = ht;
+        }
+      }
+    }
+    if (!result.title && doc.title) {
+      result.title = cleanText(
+        String(doc.title).replace(/\s*[：:|｜\-－]\s*(?:チケットぴあ|PIA).*$/i, '')
+      );
+    }
+
+    // 2. 申込受付番号 / 予約番号 / 引換票番号
+    const receiptMatch = toHalfWidthAscii(pageText).match(
+      /(?:申込受付番号|受付番号|申込番号|予約番号|エントリー番号|引換票番号|払込票番号)\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9-]{4,24})/
+    );
+    if (receiptMatch) {
+      result.receiptNo = receiptMatch[1].trim();
+    }
+
+    // 3. 当落発表日時
+    const resMatch = pageText.match(/(?:抽選結果発表|結果発表日時|結果発表|当落発表|当選発表|結果確認開始|結果確認)[^\n\r]{0,60}/);
+    if (resMatch) {
+      const parsed = parseJapaneseDateFromSnippet(resMatch[0], referenceNow);
+      if (parsed) {
+        result.resultDate = parsed.date;
+        result.resultTime = parsed.time;
+      }
+    }
+
+    // 4. 入金期限 / 支払期限
+    const payMatch = pageText.match(/(?:入金期限|支払期限|お支払い期限|決済期限|引換期限)[^\n\r]{0,60}/);
+    if (payMatch) {
+      const parsed = parseJapaneseDateFromSnippet(payMatch[0], referenceNow);
+      if (parsed) {
+        result.paymentDeadline = parsed.date;
+      }
+    }
+
+    return result;
+  }
+
+  async function copyTextSafe(text) {
+    try {
+      if (typeof GM_setClipboard === 'function') {
+        GM_setClipboard(text, 'text');
+        return true;
+      }
+    } catch (_) { /* ignore */ }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* ignore */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function shareMemoToApps(memo) {
+    const text = formatMemoShareText(memo);
+    const title = `🎫 ${memo.title || 'チケット申込控え'}`;
+    // Android Firefox / Chrome の OS共有シート（Google Keep / LINE 等を1タップ選択）
+    const shareFn =
+      (navigator && typeof navigator.share === 'function' && navigator.share.bind(navigator)) ||
+      (typeof unsafeWindow !== 'undefined' && unsafeWindow.navigator && typeof unsafeWindow.navigator.share === 'function' && unsafeWindow.navigator.share.bind(unsafeWindow.navigator)) ||
+      null;
+
+    if (shareFn) {
+      try {
+        await shareFn({ title, text });
+        return;
+      } catch (err) {
+        // ユーザーが共有シートを閉じただけの場合はエラー扱いしない
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+
+    // PCやWeb Share非対応環境では自動でクリップボードへコピー
+    const copied = await copyTextSafe(text);
+    if (copied) {
+      showToast('📋 控えをコピーしました！Google KeepやLINEに貼り付けて使えます', 3800);
+    } else {
+      showToast('コピーに失敗しました。手動で控えをコピーしてください', 3500);
+    }
+  }
+
+  // =========================================================================
   // 6. UI コンポーネント（通常DOM + #tpa-root スコープCSS / Android Firefox IME完全対応）
   //    ※Android版Firefox(GeckoView)ではShadow DOM内のinputで文字削除(Backspace)が
   //      効かなくなる既知不具合があるため、通常DOM上にスコープCSSで安全に構築します。
   // =========================================================================
   let uiRoot = null;
   let panelOpen = false;
-  let currentTab = 'fill'; // 'fill' | 'chips' | 'settings'
+  let currentTab = 'fill'; // 'fill' | 'chips' | 'memos' | 'settings'
   let editingProfileId = store.activeProfileId;
+  let editingMemoId = null;     // 編集中の控えID（新規作成時は '__new__'、一覧表示のみは null）
+  let memoDraft = null;         // 控えフォームの一時入力値
   let lastFocusedInput = null;
   let roleSelections = {}; // { applicant: 'main', companion_1: '...' }
   let lastDetectedFields = [];
@@ -1747,14 +2035,15 @@
         flex: 1;
         border: none;
         background: transparent;
-        padding: 11px 6px;
-        font-size: 13px;
+        padding: 11px 4px;
+        font-size: 12.5px;
         font-weight: 700;
         color: #64748b;
         cursor: pointer;
         border-bottom: 3px solid transparent;
         border-radius: 0;
         height: auto;
+        white-space: nowrap;
       }
       #tpa-root .tpa-tab.active {
         color: #1d4ed8;
@@ -1851,6 +2140,7 @@
         align-items: center;
         justify-content: center;
         gap: 6px;
+        text-decoration: none;
         transition: opacity 0.15s ease;
       }
       #tpa-root .tpa-btn:active { opacity: 0.85; }
@@ -1864,15 +2154,73 @@
         color: #1e293b;
         border: 1px solid #cbd5e1;
       }
+      #tpa-root .tpa-btn-line {
+        background: #06c755;
+        color: #ffffff;
+        border: 1px solid #05b34c;
+      }
+      #tpa-root .tpa-btn-cal {
+        background: #eff6ff;
+        color: #1d4ed8;
+        border: 1px solid #93c5fd;
+      }
       #tpa-root .tpa-btn-danger {
         background: #fef2f2;
         color: #b91c1c;
         border: 1px solid #fecaca;
       }
       #tpa-root .tpa-btn-sm {
-        padding: 8px 12px;
-        font-size: 13px;
+        padding: 8px 10px;
+        font-size: 12.5px;
         border-radius: 9px;
+      }
+      #tpa-root .tpa-memo-title {
+        font-size: 14.5px;
+        font-weight: 700;
+        color: #0f172a;
+        margin-bottom: 6px;
+      }
+      #tpa-root .tpa-memo-meta {
+        font-size: 12.5px;
+        color: #334155;
+        margin-bottom: 4px;
+      }
+      #tpa-root .tpa-memo-code {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: #e2e8f0;
+        color: #0f172a;
+        border: none;
+        border-radius: 7px;
+        padding: 4px 9px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        width: auto;
+        height: auto;
+      }
+      #tpa-root .tpa-memo-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      #tpa-root .tpa-memo-actions > .tpa-btn {
+        flex: 1 1 calc(50% - 6px);
+        min-width: 125px;
+      }
+      #tpa-root .tpa-memo-subactions {
+        display: flex;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      #tpa-root .tpa-memo-subactions > .tpa-btn {
+        flex: 1 1 0%;
+        min-width: 0;
+        padding: 6px 8px;
+        font-size: 12px;
       }
 
       #tpa-root .tpa-row {
@@ -2543,6 +2891,301 @@
     `;
   }
 
+  function renderMemosTab() {
+    const memos = Array.isArray(store.memos) ? store.memos : [];
+    const isEditing = Boolean(editingMemoId);
+    let draft = memoDraft;
+    if (isEditing && !draft) {
+      if (editingMemoId === '__new__') {
+        draft = createEmptyMemo({ inquiryUrl: (window.location && window.location.href) || '' });
+      } else {
+        const found = memos.find(m => m.id === editingMemoId);
+        draft = found ? Object.assign({}, found) : createEmptyMemo();
+      }
+      memoDraft = draft;
+    }
+
+    let html = `
+      <div class="tpa-notice info">
+        申込完了画面の<strong>受付番号・当落発表日</strong>をこのツール内の一覧に保存できます。<br>
+        保存した控えはワンタップで <strong>Google Keep / LINE へ共有</strong>・<strong>Googleカレンダーへ予定登録</strong>（アカウント連携不要）できます。
+      </div>
+    `;
+
+    if (isEditing) {
+      html += `
+        <div class="tpa-card">
+          <div class="tpa-card-title">${editingMemoId === '__new__' ? '📝 新しい申込控えを登録' : '✏️ 申込控えを編集'}</div>
+          <button type="button" class="tpa-btn tpa-btn-secondary tpa-btn-sm" id="tpa-memo-autoextract-btn" style="margin-bottom:10px;">
+            🔍 このページから公演名・受付番号・当落日を自動読取
+          </button>
+
+          <div class="tpa-field">
+            <label class="tpa-label" for="tpa-m-title">公演名・イベント名</label>
+            <input class="tpa-input" id="tpa-m-title" type="text" value="${escapeHtml(draft.title)}" placeholder="例：〇〇ツアー2027 東京公演">
+          </div>
+
+          <div class="tpa-field">
+            <label class="tpa-label" for="tpa-m-receiptNo">申込受付番号 / 予約番号（任意）</label>
+            <input class="tpa-input" id="tpa-m-receiptNo" type="text" value="${escapeHtml(draft.receiptNo)}" placeholder="例：1234-5678-9012">
+          </div>
+
+          <div class="tpa-row">
+            <div class="tpa-col">
+              <label class="tpa-label" for="tpa-m-resultDate">当落発表日（任意）</label>
+              <input class="tpa-input" id="tpa-m-resultDate" type="date" value="${escapeHtml(draft.resultDate)}">
+            </div>
+            <div class="tpa-col">
+              <label class="tpa-label" for="tpa-m-resultTime">発表時刻（任意）</label>
+              <input class="tpa-input" id="tpa-m-resultTime" type="time" value="${escapeHtml(draft.resultTime)}">
+            </div>
+          </div>
+
+          <div class="tpa-field">
+            <label class="tpa-label" for="tpa-m-paymentDeadline">入金期限（任意）</label>
+            <input class="tpa-input" id="tpa-m-paymentDeadline" type="date" value="${escapeHtml(draft.paymentDeadline)}">
+          </div>
+
+          <div class="tpa-field">
+            <label class="tpa-label" for="tpa-m-note">メモ（枚数・同行者・照会PWのヒント等）</label>
+            <textarea class="tpa-textarea" id="tpa-m-note" rows="2" placeholder="例：2枚・同行者A・セブン発券">${escapeHtml(draft.note)}</textarea>
+          </div>
+
+          <div class="tpa-field">
+            <label class="tpa-label" for="tpa-m-inquiryUrl">申込・照会ページURL（任意）</label>
+            <input class="tpa-input" id="tpa-m-inquiryUrl" type="url" value="${escapeHtml(draft.inquiryUrl)}" placeholder="https://...">
+          </div>
+
+          <div class="tpa-row" style="margin-bottom:0;">
+            <button type="button" class="tpa-btn tpa-btn-primary tpa-btn-sm" id="tpa-memo-save-btn">💾 一覧に保存</button>
+            <button type="button" class="tpa-btn tpa-btn-secondary tpa-btn-sm" id="tpa-memo-cancel-btn">キャンセル</button>
+          </div>
+        </div>
+      `;
+    } else {
+      html += `
+        <div class="tpa-row" style="margin-bottom:12px;">
+          <button type="button" class="tpa-btn tpa-btn-primary tpa-btn-sm" id="tpa-memo-new-extract-btn">🔍 このページから控え作成</button>
+          <button type="button" class="tpa-btn tpa-btn-secondary tpa-btn-sm" id="tpa-memo-new-btn">＋ 手動で追加</button>
+        </div>
+      `;
+    }
+
+    if (memos.length === 0) {
+      html += `
+        <div class="tpa-card">
+          <div class="tpa-muted" style="text-align:center; padding:8px 0;">
+            まだ保存された申込控えはありません。<br>
+            申込完了画面で「🔍 このページから控え作成」を押すと簡単に記録できます。
+          </div>
+        </div>
+      `;
+      return html;
+    }
+
+    html += `<div class="tpa-card-title">保存済みの申込控え（${memos.length}件）</div>`;
+
+    memos.forEach(m => {
+      const calResultUrl = buildGoogleCalendarUrl(m, 'result');
+      const calPayUrl = m.paymentDeadline ? buildGoogleCalendarUrl(m, 'payment') : '';
+      const lineUrl = buildLineShareUrl(m);
+      const savedDateLabel = m.createdAt ? String(m.createdAt).slice(0, 10).replace(/-/g, '/') : '';
+      const resultDtText = m.resultDate
+        ? m.resultDate.replace(/-/g, '/') + (m.resultTime ? ` ${m.resultTime}` : '')
+        : '';
+
+      html += `
+        <div class="tpa-card" data-memo-card="${escapeHtml(m.id)}">
+          <div class="tpa-memo-title">${escapeHtml(m.title || '（公演名未設定）')}</div>
+          ${m.receiptNo ? `
+            <div class="tpa-memo-meta">
+              受付番号：
+              <button type="button" class="tpa-memo-code" data-memo-copy-code="${escapeHtml(m.id)}" title="タップして受付番号をコピー">
+                ${escapeHtml(m.receiptNo)} <span>📋</span>
+              </button>
+            </div>
+          ` : ''}
+          ${resultDtText ? `<div class="tpa-memo-meta">🎯 当落発表：<strong>${escapeHtml(resultDtText)}</strong></div>` : ''}
+          ${m.paymentDeadline ? `<div class="tpa-memo-meta">💰 入金期限：<strong>${escapeHtml(m.paymentDeadline.replace(/-/g, '/'))}</strong></div>` : ''}
+          ${m.note ? `<div class="tpa-memo-meta">📝 ${escapeHtml(m.note)}</div>` : ''}
+          ${m.inquiryUrl && /^https?:\/\//i.test(m.inquiryUrl) ? `<div class="tpa-muted" style="margin-top:2px;">🔗 <a href="${escapeHtml(m.inquiryUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb; text-decoration:underline;">照会ページを開く</a></div>` : ''}
+          ${savedDateLabel ? `<div class="tpa-muted" style="margin-top:4px;">保存日: ${escapeHtml(savedDateLabel)}</div>` : ''}
+
+          <div class="tpa-memo-actions">
+            <button type="button" class="tpa-btn tpa-btn-secondary tpa-btn-sm" data-memo-share="${escapeHtml(m.id)}">
+              📤 Keep等で共有
+            </button>
+            <a class="tpa-btn tpa-btn-line tpa-btn-sm" href="${escapeHtml(lineUrl)}" target="_blank" rel="noopener noreferrer">
+              💬 LINEへ送る
+            </a>
+            <a class="tpa-btn tpa-btn-cal tpa-btn-sm" href="${escapeHtml(calResultUrl)}" target="_blank" rel="noopener noreferrer">
+              📅 当落をカレンダー登録
+            </a>
+            ${calPayUrl ? `
+              <a class="tpa-btn tpa-btn-cal tpa-btn-sm" href="${escapeHtml(calPayUrl)}" target="_blank" rel="noopener noreferrer">
+                💰 入金期限を登録
+              </a>
+            ` : ''}
+          </div>
+
+          <div class="tpa-memo-subactions">
+            <button type="button" class="tpa-btn tpa-btn-secondary" data-memo-copy-all="${escapeHtml(m.id)}">📋 コピー</button>
+            <button type="button" class="tpa-btn tpa-btn-secondary" data-memo-edit="${escapeHtml(m.id)}">✏️ 編集</button>
+            <button type="button" class="tpa-btn tpa-btn-danger" data-memo-del="${escapeHtml(m.id)}">🗑 削除</button>
+          </div>
+        </div>
+      `;
+    });
+
+    return html;
+  }
+
+  function readMemoForm(body) {
+    const val = id => {
+      const el = body.querySelector(`#${id}`);
+      return el ? el.value.trim() : '';
+    };
+    return {
+      title: val('tpa-m-title'),
+      receiptNo: val('tpa-m-receiptNo'),
+      resultDate: val('tpa-m-resultDate'),
+      resultTime: val('tpa-m-resultTime'),
+      paymentDeadline: val('tpa-m-paymentDeadline'),
+      note: val('tpa-m-note'),
+      inquiryUrl: val('tpa-m-inquiryUrl'),
+    };
+  }
+
+  function bindMemosTabEvents(body) {
+    const newBtn = body.querySelector('#tpa-memo-new-btn');
+    if (newBtn) {
+      newBtn.addEventListener('click', () => {
+        editingMemoId = '__new__';
+        memoDraft = createEmptyMemo({ inquiryUrl: (window.location && window.location.href) || '' });
+        renderPanelBody();
+      });
+    }
+
+    const newExtractBtn = body.querySelector('#tpa-memo-new-extract-btn');
+    if (newExtractBtn) {
+      newExtractBtn.addEventListener('click', () => {
+        const extracted = extractApplicationMemoFromPage(document);
+        editingMemoId = '__new__';
+        memoDraft = createEmptyMemo(extracted);
+        renderPanelBody();
+        const hits = [extracted.title, extracted.receiptNo, extracted.resultDate, extracted.paymentDeadline].filter(Boolean).length;
+        showToast(hits > 0 ? `🔍 ページから${hits}項目を読み取りました。確認して保存してください` : '自動取得できる項目が見つかりませんでした。手動で入力できます');
+      });
+    }
+
+    const autoExtractBtn = body.querySelector('#tpa-memo-autoextract-btn');
+    if (autoExtractBtn) {
+      autoExtractBtn.addEventListener('click', () => {
+        const current = readMemoForm(body);
+        const extracted = extractApplicationMemoFromPage(document);
+        memoDraft = Object.assign({}, memoDraft || createEmptyMemo(), {
+          title: extracted.title || current.title,
+          receiptNo: extracted.receiptNo || current.receiptNo,
+          resultDate: extracted.resultDate || current.resultDate,
+          resultTime: extracted.resultTime || current.resultTime,
+          paymentDeadline: extracted.paymentDeadline || current.paymentDeadline,
+          inquiryUrl: extracted.inquiryUrl || current.inquiryUrl,
+          note: current.note,
+        });
+        renderPanelBody();
+        showToast('🔍 ページから読み取りました（内容を確認して保存してください）');
+      });
+    }
+
+    const saveMemoBtn = body.querySelector('#tpa-memo-save-btn');
+    if (saveMemoBtn) {
+      saveMemoBtn.addEventListener('click', () => {
+        const fields = readMemoForm(body);
+        if (!fields.title && !fields.receiptNo && !fields.note) {
+          showToast('公演名・受付番号・メモのいずれかを入力してください');
+          return;
+        }
+        if (!Array.isArray(store.memos)) store.memos = [];
+        if (editingMemoId === '__new__') {
+          const item = createEmptyMemo(fields);
+          store.memos.unshift(item);
+        } else {
+          const idx = store.memos.findIndex(m => m.id === editingMemoId);
+          if (idx >= 0) {
+            store.memos[idx] = Object.assign({}, store.memos[idx], fields);
+          } else {
+            store.memos.unshift(createEmptyMemo(fields));
+          }
+        }
+        editingMemoId = null;
+        memoDraft = null;
+        saveStore();
+        renderPanelBody();
+        showToast('💾 申込控えを保存しました！');
+      });
+    }
+
+    const cancelMemoBtn = body.querySelector('#tpa-memo-cancel-btn');
+    if (cancelMemoBtn) {
+      cancelMemoBtn.addEventListener('click', () => {
+        editingMemoId = null;
+        memoDraft = null;
+        renderPanelBody();
+      });
+    }
+
+    body.querySelectorAll('[data-memo-copy-code]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const m = (store.memos || []).find(x => x.id === btn.dataset.memoCopyCode);
+        if (!m || !m.receiptNo) return;
+        const ok = await copyTextSafe(m.receiptNo);
+        showToast(ok ? `受付番号「${m.receiptNo}」をコピーしました` : `受付番号: ${m.receiptNo}`);
+      });
+    });
+
+    body.querySelectorAll('[data-memo-share]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const m = (store.memos || []).find(x => x.id === btn.dataset.memoShare);
+        if (m) shareMemoToApps(m);
+      });
+    });
+
+    body.querySelectorAll('[data-memo-copy-all]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const m = (store.memos || []).find(x => x.id === btn.dataset.memoCopyAll);
+        if (!m) return;
+        const ok = await copyTextSafe(formatMemoShareText(m));
+        showToast(ok ? '📋 控え全文をコピーしました！Google KeepやLINEに貼れます' : 'コピーに失敗しました');
+      });
+    });
+
+    body.querySelectorAll('[data-memo-edit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const m = (store.memos || []).find(x => x.id === btn.dataset.memoEdit);
+        if (!m) return;
+        editingMemoId = m.id;
+        memoDraft = Object.assign({}, m);
+        renderPanelBody();
+      });
+    });
+
+    body.querySelectorAll('[data-memo-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const m = (store.memos || []).find(x => x.id === btn.dataset.memoDel);
+        if (!m) return;
+        if (!window.confirm(`「${m.title || m.receiptNo || 'この控え'}」を削除しますか？`)) return;
+        store.memos = (store.memos || []).filter(x => x.id !== m.id);
+        if (editingMemoId === m.id) {
+          editingMemoId = null;
+          memoDraft = null;
+        }
+        saveStore();
+        renderPanelBody();
+        showToast('申込控えを削除しました');
+      });
+    });
+  }
+
   function renderPanelBody() {
     if (!uiRoot) return;
     const body = uiById('tpa-body');
@@ -2558,6 +3201,9 @@
     } else if (currentTab === 'chips') {
       body.innerHTML = renderChipsTab();
       bindChipsTabEvents(body);
+    } else if (currentTab === 'memos') {
+      body.innerHTML = renderMemosTab();
+      bindMemosTabEvents(body);
     } else {
       body.innerHTML = renderSettingsTab();
       bindSettingsTabEvents(body);
@@ -2918,8 +3564,9 @@
           </div>
         </div>
         <div class="tpa-tabs">
-          <button type="button" class="tpa-tab active" data-tab="fill">✨ 一括入力</button>
-          <button type="button" class="tpa-tab" data-tab="chips">👆 個別入力</button>
+          <button type="button" class="tpa-tab active" data-tab="fill">✨ 一括</button>
+          <button type="button" class="tpa-tab" data-tab="chips">👆 個別</button>
+          <button type="button" class="tpa-tab" data-tab="memos">📋 控え</button>
           <button type="button" class="tpa-tab" data-tab="settings">⚙ 設定</button>
         </div>
         <div id="tpa-body" class="tpa-body"></div>
@@ -3074,6 +3721,7 @@
     if (typeof GM_registerMenuCommand === 'function') {
       try {
         GM_registerMenuCommand('🎫 入力補助パネルを開く', () => openPanel('fill'));
+        GM_registerMenuCommand('📋 申込控え一覧を開く', () => openPanel('memos'));
         GM_registerMenuCommand('⚙ 個人情報・設定を編集', () => openPanel('settings'));
       } catch (_) {
         // ignore
@@ -3089,6 +3737,7 @@
   if (typeof window !== 'undefined' && window.__TICKET_AUTOFILL_EXPOSE_TEST_API__) {
     window.__TICKET_AUTOFILL_API__ = {
       createEmptyProfile,
+      createEmptyMemo,
       toHalfWidthAscii,
       toFullWidthAscii,
       toFullWidthKatakana,
@@ -3100,6 +3749,10 @@
       formatPostalSingle,
       formatKana,
       formatAddressText,
+      formatMemoShareText,
+      buildGoogleCalendarUrl,
+      buildLineShareUrl,
+      extractApplicationMemoFromPage,
       scanPageFields,
       executeFill,
       getStore: () => store,

@@ -344,6 +344,7 @@ function createTestEnvironment(hostname = 'ticket.pia.jp') {
 
   const sandbox = {
     console,
+    URLSearchParams,
     setTimeout: () => 0,
     clearTimeout: () => {},
     Event: FakeEvent,
@@ -929,6 +930,65 @@ await test('シナリオ9: va.pia.jp 特設受付フォーム（全項目・全�
   assert.equal(res.triggeredZipSearch, true);
   assert.equal(zipBtn.clickedCount, 1);
   assert.equal(res.filledCount, 17);
+});
+
+// --- Scenario 10: 申込控えの保存・共有テキスト・LINE URL・GoogleカレンダーURL・ページ自動読取 ---
+await test('シナリオ10: 申込控え（一覧保存・共有テキスト・LINE・GoogleカレンダーURL・自動読取）', () => {
+  const { api, body, doc } = createTestEnvironment('va.pia.jp');
+
+  // 1) 申込完了ページを再現して自動読取を検証
+  doc.title = '申込完了：チケットぴあ';
+  body.appendChild(h('div', { class: 'complete-box' }, [
+    h('h1', {}, '申込完了'),
+    h('p', {}, '公演名：サンプルライブ 2027 東京公演\n'),
+    h('p', {}, '申込受付番号：1234-5678-9012\n'),
+    h('p', {}, '抽選結果発表：2027年1月15日(金) 18:00頃より\n'),
+    h('p', {}, '入金期限：2027年1月18日(月) 23:59まで\n'),
+  ]));
+
+  const extracted = api.extractApplicationMemoFromPage(doc, new Date('2026-12-21T00:00:00Z'));
+  assert.equal(extracted.title, 'サンプルライブ 2027 東京公演');
+  assert.equal(extracted.receiptNo, '1234-5678-9012');
+  assert.equal(extracted.resultDate, '2027-01-15');
+  assert.equal(extracted.resultTime, '18:00');
+  assert.equal(extracted.paymentDeadline, '2027-01-18');
+  assert.equal(extracted.inquiryUrl, 'https://va.pia.jp/pia/apply');
+
+  // 2) ストア保存＆復元（memos永続化）
+  const memo = api.createEmptyMemo(Object.assign({}, extracted, { note: '2枚・同行者A' }));
+  api.setStore({ profiles: [mainProfile], memos: [memo] });
+  assert.equal(api.getStore().memos.length, 1);
+  assert.equal(api.getStore().memos[0].receiptNo, '1234-5678-9012');
+
+  // 3) Keep/LINE共有用テキストとLINE URL
+  const shareText = api.formatMemoShareText(memo);
+  assert.ok(shareText.includes('サンプルライブ 2027 東京公演'));
+  assert.ok(shareText.includes('1234-5678-9012'));
+  assert.ok(shareText.includes('2027/01/15 18:00'));
+  assert.ok(shareText.includes('2027/01/18'));
+  const lineUrl = api.buildLineShareUrl(memo);
+  assert.ok(lineUrl.startsWith('https://line.me/R/share?text='));
+  assert.ok(decodeURIComponent(lineUrl).includes('1234-5678-9012'));
+
+  // 4) GoogleカレンダーURL（時刻指定: 2027-01-15 18:00 JST => 09:00-09:30 UTC）
+  const calUrl = api.buildGoogleCalendarUrl(memo, 'result');
+  const parsedCal = new URL(calUrl);
+  assert.equal(parsedCal.origin + parsedCal.pathname, 'https://calendar.google.com/calendar/render');
+  assert.equal(parsedCal.searchParams.get('action'), 'TEMPLATE');
+  assert.equal(parsedCal.searchParams.get('dates'), '20270115T090000Z/20270115T093000Z');
+  assert.equal(parsedCal.searchParams.get('ctz'), 'Asia/Tokyo');
+  assert.ok(parsedCal.searchParams.get('text').includes('当落発表'));
+  assert.ok(parsedCal.searchParams.get('details').includes('1234-5678-9012'));
+
+  // 5) GoogleカレンダーURL（終日・年跨ぎ & 入金期限）
+  const payCalUrl = api.buildGoogleCalendarUrl(memo, 'payment');
+  const parsedPay = new URL(payCalUrl);
+  assert.equal(parsedPay.searchParams.get('dates'), '20270118/20270119');
+  assert.ok(parsedPay.searchParams.get('text').includes('入金期限'));
+
+  const yearEndMemo = api.createEmptyMemo({ title: '年越しライブ', resultDate: '2026-12-31', resultTime: '' });
+  const parsedYearEnd = new URL(api.buildGoogleCalendarUrl(yearEndMemo, 'result'));
+  assert.equal(parsedYearEnd.searchParams.get('dates'), '20261231/20270101');
 });
 
 console.log(`\n🎉 全 ${passed} 件のテストに合格しました！`);
